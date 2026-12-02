@@ -23,6 +23,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     each visualization.
   - Checked in CODESYS V3.5 SP22 Patch 3 (`test/live/native.live.test.ts`).
 
+### Changed
+
+- CODESYS starts with the first action that needs it, not when the server launches: a chat that
+  never uses CODESYS no longer starts it. `codesys_status` says when it hasn't started yet.
+  `--autostart` starts it at launch as before; `--no-autostart` is now the default and still
+  accepted. `--project` is opened with the first action that needs CODESYS (with the
+  `session-start` checkpoint), unless `open_project` or `create_project` comes first. With
+  `--attach` nothing changes: the attach script is still written at launch.
+
 ## [2.16.0] - 2026-12-04
 
 ### Added

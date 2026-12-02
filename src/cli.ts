@@ -6,9 +6,11 @@
  *   --codesys-path <exe>      CODESYS.exe (default: newest install under Program Files)
  *   --codesys-profile <name>  profile, e.g. "CODESYS V3.5 SP21" (default: the install's newest)
  *   --workspace <dir>         base folder for relative project paths (default: cwd)
- *   --project <file>          open this project once CODESYS is up
+ *   --project <file>          open this project once CODESYS is up (with the first action that needs it)
  *   --session-dir <dir>       where session folders go (default: %TEMP%\codesys-mcp-toolkit)
- *   --no-autostart            start CODESYS on the first tool call instead of at launch
+ *   --autostart               start CODESYS at launch. By default it starts with the first action
+ *                             that needs it, so a chat that never uses CODESYS never starts it
+ *   --no-autostart            the default; still accepted
  *   --no-autosave             don't save after each change (use save_project)
  *   --viewer-port <port>      port of the browser viewer on 127.0.0.1 (default 5180, next free one if taken)
  *   --no-viewer               don't serve the browser viewer
@@ -59,6 +61,7 @@ async function main() {
       workspace: { type: "string" },
       project: { type: "string" },
       "session-dir": { type: "string" },
+      autostart: { type: "boolean" },
       "no-autostart": { type: "boolean" },
       "no-autosave": { type: "boolean" },
       "viewer-port": { type: "string" },
@@ -84,7 +87,7 @@ async function main() {
   }
   if (values.help) {
     process.stdout.write(
-      "codesys-mcp-tool [--codesys-path <CODESYS.exe>] [--codesys-profile <name>] [--codesys-additional-folder <dir>] [--workspace <dir>] [--project <file>] [--session-dir <dir>] [--no-autostart] [--no-autosave] [--viewer-port <port>] [--no-viewer] [--no-shared] [--attach <dir>] [--show-window]\n",
+      "codesys-mcp-tool [--codesys-path <CODESYS.exe>] [--codesys-profile <name>] [--codesys-additional-folder <dir>] [--workspace <dir>] [--project <file>] [--session-dir <dir>] [--autostart] [--no-autosave] [--viewer-port <port>] [--no-viewer] [--no-shared] [--attach <dir>] [--show-window]\n",
     );
     return;
   }
@@ -224,7 +227,11 @@ async function main() {
     process.stdin.on("close", shutdown);
   }
 
-  if (!values["no-autostart"]) {
+  // CODESYS starts with the first action that needs it (run() and every bridge call start it), so a
+  // chat that never uses CODESYS never pays for it. --autostart starts it at launch. Attaching starts
+  // no CODESYS: it writes start_attach.py for the window and waits for it, so it is prepared at launch.
+  const eager = !!values.autostart && !values["no-autostart"];
+  if (eager) {
     bridge
       .start()
       .then(async () => {
@@ -235,6 +242,10 @@ async function main() {
         }
       })
       .catch((e: Error) => log(`CODESYS start failed: ${e.message}`));
+  } else {
+    if (values.project) ctx.startupProject = resolve(ctx.workspace, values.project);
+    if (attachDir) bridge.start().catch((e: Error) => log(`attach: ${e.message}`));
+    else log("CODESYS starts with the first action that needs it (--autostart starts it at launch)");
   }
 
   process.on("SIGINT", shutdown);
