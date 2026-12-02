@@ -18,6 +18,7 @@ To check that logic works, use CODESYS's own simulation (no controller, nothing 
 Fix code with write_object after codesys_sim_stop, then codesys_sim_start again to load it.
 To check timing, set up a trace (trace_setup, before codesys_sim_start) and record it (trace_record) while the simulation runs.
 Operator screens: hmi_template gives page layouts; hmi_save_screen stores a page, hmi_screenshot shows it to you, open_hmi opens it live for the user, hmi_export_codesys builds it as a native CODESYS visualization with CODESYS alarms. hmi_symbols lists the process symbols; hmi_save_symbol adds your own SVG symbol.
+To change a visualization drawn by hand (or any other object as CODESYS's native XML): export_native writes it as an .export file and outlines its elements, edit the XML, then import_native puts it back in place (same GUID), compiles and shows you a picture.
 Alarms: alarm_status and alarm_acknowledge test CODESYS alarms in the simulation. For the handover: project_report (report with a commissioning checklist) and export_sources (the project as text files for git).
 Right after opening or creating a project, call the separate tool open_sim_panel: it shows the user a live CODESYS-style workspace in the chat (the project tree and the code as you write it, changes, compile results and the simulation), so they can watch you work.`;
 

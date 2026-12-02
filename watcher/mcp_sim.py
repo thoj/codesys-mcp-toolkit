@@ -21,7 +21,7 @@ SIM = {"online": None, "device": None, "project": None, "was_dirty": False, "for
 # Operations that change the project, or could save the simulation flag into it.
 LOCKED = (
     "project.open", "project.open_new", "project.create_empty", "project.save", "project.close",
-    "object.write", "object.create", "object.delete", "object.rename", "object.import_xml",
+    "object.write", "object.create", "object.delete", "object.rename", "object.import_xml", "native.import",
     "libraries.add", "libraries.remove", "libraries.pin", "task.configure", "build",
 )
 

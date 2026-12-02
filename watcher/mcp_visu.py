@@ -747,19 +747,30 @@ def _find_child_deep(c, name, under=None):
 
 
 def op_visu_render(args):
-    """Paints a visualization into a PNG (no editor or window needed)."""
+    """Paints a visualization into a PNG (no editor or window needed). object: its path (a
+    visualization in a folder too); name: a visualization directly under the application.
+    Without width and height, the visualization's own size."""
     c = Ctx()
-    visu = _find_child(c, args["name"])
+    if args.get("object"):
+        visu = c.resolve(args["object"])
+    else:
+        visu = _find_child(c, args["name"])
     if visu is None:
         raise OpError("not_found", "No visualization named %s." % args["name"])
     mgr = _object_mgr()
     SD = _drawing()
-    w, h = int(args.get("width") or 1280), int(args.get("height") or 720)
+    o = mgr.GetObjectToRead(c.proj.handle, visu.guid).Object
+    w, h = args.get("width"), args.get("height")
+    if not w or not h:
+        size = _get(o, "Size")
+        w = w or (size.Width if size is not None and size.Width > 0 else 1280)
+        h = h or (size.Height if size is not None and size.Height > 0 else 720)
+    w, h = min(int(w), 3840), min(int(h), 2160)
     bmp = SD.Bitmap(w, h)
     g = SD.Graphics.FromImage(bmp)
     try:
         g.Clear(SD.Color.White)
-        mgr.GetObjectToRead(c.proj.handle, visu.guid).Object.Paint(g, SD.Rectangle(0, 0, w, h))
+        o.Paint(g, SD.Rectangle(0, 0, w, h))
     finally:
         g.Dispose()
     path = args["path"]
