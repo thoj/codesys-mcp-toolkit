@@ -62,8 +62,10 @@ export interface AppContext {
   viewer?: { url: string; open(force?: boolean, target?: string): boolean };
   /** HMI screens of the open project. */
   hmi?: HmiService;
-  /** Attach mode: adopts the project already open in the user's window (set by registerTools). */
+  /** Attach mode: adopts the project already open in the user's window; also opens startupProject (set by registerTools). */
   adoptProject?: () => Promise<void>;
+  /** --project while CODESYS starts on demand: opened once, with the first action that needs CODESYS. */
+  startupProject?: string;
   /** The server log. */
   log?: (message: string) => void;
 }
@@ -300,11 +302,31 @@ export function registerTools(server: McpServer, ctx: AppContext): void {
   const save = () => ({ save: ctx.autosave });
   // In attach mode the project is already open in the user's window: take it over.
   ctx.adoptProject = async () => {
-    if (ctx.project || !b.attachScript) return;
+    if (ctx.project) return;
+    // --project with CODESYS started on demand: open it with the first action that needs CODESYS.
+    if (ctx.startupProject) {
+      const path = ctx.startupProject;
+      ctx.startupProject = undefined;
+      try {
+        const r = await b.call<ProjectInfo>("project.open", { path }, { timeoutMs: 300_000 });
+        ctx.project = r;
+        await sessionStart(r.path);
+        ctx.log?.(`opened ${r.path} (--project)`);
+      } catch (e) {
+        throw new Error(`--project ${path} couldn't be opened: ${(e as Error).message}`);
+      }
+      return;
+    }
+    if (!b.attachScript) return;
     const info = await b.call<ProjectInfo & { open?: boolean }>("project.info", {}, { timeoutMs: 30_000 });
     if (!info.open) return;
     ctx.project = info;
     await sessionStart(info.path);
+  };
+  /** open_project / create_project: another project is asked for, so --project isn't opened first. */
+  const runWithoutStartupProject = (fn: () => Promise<string>) => {
+    ctx.startupProject = undefined;
+    return run(ctx, fn);
   };
   const savedNote = (r: { saved?: boolean }) => (r.saved ? " Project saved." : ctx.autosave ? "" : " (not saved; call save_project)");
   /**
@@ -353,7 +375,9 @@ export function registerTools(server: McpServer, ctx: AppContext): void {
       const h = b.health();
       const lines = [
         `CODESYS: ${ctx.codesys ? `${ctx.codesys.label} (${ctx.codesys.profile ? `profile "${ctx.codesys.profile}"` : "no profile"})${h.scripting ? `, Scripting ${h.scripting}` : ""}` : "unknown"}`,
-        `Bridge: ${h.state} / ${h.verdict}${h.pid ? `, pid ${h.pid}` : ""}${h.readyAfterMs ? `, started in ${Math.round(h.readyAfterMs / 1000)}s` : ""}, ${h.calls} call(s), ${h.restarts} restart(s)${b.visible ? ", window shown (--show-window)" : ""}`,
+        h.state === "stopped" && !h.startedAt
+          ? `Bridge: not started yet. CODESYS starts with the first action that needs it (a cold start takes 1-3 minutes)${ctx.startupProject ? `, and then opens ${ctx.startupProject} (--project)` : ""}.`
+          : `Bridge: ${h.state} / ${h.verdict}${h.pid ? `, pid ${h.pid}` : ""}${h.readyAfterMs ? `, started in ${Math.round(h.readyAfterMs / 1000)}s` : ""}, ${h.calls} call(s), ${h.restarts} restart(s)${b.visible ? ", window shown (--show-window)" : ""}`,
       ];
       if (h.heartbeat) lines.push(`Watcher: ${h.heartbeat.state}${h.heartbeat.op ? ` (${h.heartbeat.op})` : ""}, heartbeat ${Math.round(h.heartbeat.ageMs / 1000)}s ago`);
       if (h.lastError) lines.push(`Last error: ${h.lastError}`);
@@ -381,7 +405,7 @@ export function registerTools(server: McpServer, ctx: AppContext): void {
       }),
     },
     async ({ path, discardChanges, extractTo }) =>
-      run(ctx, async () => {
+      runWithoutStartupProject(async () => {
         const r = await b.call<ProjectInfo & { extracted_from?: string }>(
           "project.open",
           { path: absPath(ctx, path), discard_changes: !!discardChanges, ...(extractTo ? { extract_to: absPath(ctx, extractTo) } : {}) },
@@ -404,7 +428,7 @@ export function registerTools(server: McpServer, ctx: AppContext): void {
       }),
     },
     async ({ path, template }) =>
-      run(ctx, async () => {
+      runWithoutStartupProject(async () => {
         const target = absPath(ctx, path);
         if (existsSync(target)) throw new Error(`File already exists: ${target}`);
         const t = template ?? "standard";

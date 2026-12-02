@@ -100,8 +100,10 @@ Qwen? See [Other clients and models](#other-clients-and-models).
 > an output once per second, call it from `PLC_PRG`, compile it, and prove in
 > simulation that the output toggles.
 
-CODESYS starts in the background when the server launches. A cold start takes
-1 to 3 minutes; later starts take about 10 seconds.
+CODESYS starts with the first action that needs it, not when the server
+launches, so a chat that never uses CODESYS never starts it. A cold start takes
+1 to 3 minutes; later starts take about 10 seconds. Pass `--autostart` to start
+it at launch instead.
 
 Claude Desktop asks for approval per tool. Choose **Always allow** the first
 time it asks about `codesys`, and once more for `open_sim_panel`. After that it
@@ -420,9 +422,10 @@ itself.
 | `--codesys-profile <name>` | Profile, e.g. `"CODESYS V3.5 SP21"` (file name in `CODESYS\Profiles`, without `.profile.xml`). A name that isn't installed is refused at start, with the installed ones listed |
 | `--codesys-additional-folder <dir>` | CODESYS's add-on folder, passed as `--additionalfolder`. SP22 installs add-ons such as Scripting there; the toolkit finds `CODESYS\AdditionalFolders\Default` by itself |
 | `--workspace <dir>` | Base folder for relative project paths (default: the working directory). Created if missing |
-| `--project <file>` | Open this project as soon as CODESYS is up |
+| `--project <file>` | Open this project as soon as CODESYS is up (with the first action that needs CODESYS, unless `--autostart`) |
 | `--session-dir <dir>` | Where session folders go (default: `%TEMP%\codesys-mcp-toolkit`) |
-| `--no-autostart` | Start CODESYS on the first tool call instead of at launch |
+| `--autostart` | Start CODESYS at launch instead of with the first action that needs it |
+| `--no-autostart` | The default now (CODESYS starts with the first action that needs it); still accepted |
 | `--no-autosave` | Don't save after every change; use `save_project` |
 | `--viewer-port <port>` | Port of the browser workspace on 127.0.0.1 (default 5180, or the next free one) |
 | `--no-viewer` | Don't serve the browser workspace |

@@ -52,16 +52,17 @@ describe("show_in_codesys", () => {
 describe("reply before the client gives up", () => {
   it("replies 'still running' and hands the result over through result", async () => {
     const call = await connect(40);
-    const first = await call("wait", { ms: 150 });
+    // Long enough to outlast a reply window and a poll even when the suite loads the machine.
+    const first = await call("wait", { ms: 400 });
     expect(first.isError).toBe(false);
     expect(first.text).toMatch(/^wait is still running in CODESYS \(\d+ s so far\)/);
     expect(first.text).toContain('{"action": "result"}');
     let done = await call("result");
     let polls = 1;
-    while (/still running/.test(done.text) && polls < 20) (done = await call("result")), polls++;
+    while (/still running/.test(done.text) && polls < 50) (done = await call("result")), polls++;
     expect(polls).toBeGreaterThan(1); // result waits at most 40 ms too
     expect(done.text).toMatch(/^wait finished after \d+ s:/);
-    expect(done.text).toMatch(/Waited 150 ms/);
+    expect(done.text).toMatch(/Waited 400 ms/);
     expect((await call("result")).text).toBe("Nothing is running: every call has returned its result.");
   });
 
