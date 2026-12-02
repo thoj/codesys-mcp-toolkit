@@ -265,7 +265,7 @@ CODESYS 趋势需要脚本目前无法创建的趋势记录。已在 CODESYS V3.
 
 | 类别 | 操作 |
 | --- | --- |
-| **项目** | `open_project` `create_project` `save_project` `close_project` `codesys_status` |
+| **项目** | `open_project` `create_project` `save_project` `close_project` `set_active_application` `codesys_status` |
 | **读取代码** | `get_project_tree` `read_objects` `search_code` `get_outline` |
 | **修改代码** | `write_object` `create_object` `create_graphical` `delete_object` `rename_object` |
 | **编译** | `compile` |

@@ -11,7 +11,9 @@ import { isAbsolute, join, resolve as resolvePath } from "node:path";
 import * as z from "zod/v4";
 import type { ActionContent, ActionResult, RegisterAction } from "../actions.js";
 import type { AppContext } from "../tools.js";
-import { checkWellFormed, parseNative, propertyNames, renumberCopies, VISU_TYPE, visuOutline } from "./native-xml.js";
+import { autosaveNow } from "../autosave.js";
+import { BridgeError } from "../bridge/bridge.js";
+import { checkWellFormed, diffVisu, parseNative, propertyNames, renumberCopies, VISU_TYPE, visuOutline, type NativeObject } from "./native-xml.js";
 
 export interface NativeDeps {
   /** A build of the application, as compile reports it. */
@@ -38,9 +40,31 @@ interface ImportReply {
   backups: { path: string; file: string }[];
   messages: { severity: string; text: string }[];
   saved?: boolean;
+  /** The file's parent lies outside the active application: where it was exported from. */
+  exported_from?: string;
+  /** Editors of replaced objects closed in CODESYS's window before the import. */
+  closed_editors?: number;
+  /** Objects gone after the import, and whether their backup was put back. */
+  lost?: { name: string; backup: string | null; restored: boolean }[];
 }
 
 const fileName = (s: string) => s.replace(/[^\w.-]+/g, "_");
+/** The backup file name the watcher writes (mcp_native._safe_name). */
+const backupName = (name: string, stamp: string) => `${name.replace(/[^\p{L}\p{N}_.-]/gu, "_")}-${stamp}.export`;
+
+/** Property names from an export's _properties.txt (written by export_native), on top of the known ones. */
+function namesFrom(dir: string): Map<number, string> {
+  const names = propertyNames();
+  try {
+    for (const line of readFileSync(join(dir, "_properties.txt"), "utf8").split(/\r?\n/).slice(1)) {
+      const m = /^(\d+)\s+(.+)$/.exec(line.trim());
+      if (m) names.set(Number(m[1]), m[2]!);
+    }
+  } catch {
+    /* no export written here yet */
+  }
+  return names;
+}
 const kb = (n = 0) => (n < 10_240 ? `${n} bytes` : `${Math.round(n / 1024)} KB`);
 const stampNow = () => new Date().toISOString().replace(/[:.]/g, "-").replace(/Z$/, "");
 
@@ -121,12 +145,13 @@ export function registerNativeActions(reg: RegisterAction, ctx: AppContext, run:
       description:
         "Import CODESYS native XML (an .export file from export_native or CODESYS's Export, or the XML itself) into the open project. " +
         "An object of the same name under the parent is replaced in place, keeping its GUID (conflict 'replace', the default; its old version is kept as a backup file first); 'copy' imports a copy with a new name beside it; 'skip' leaves existing objects alone and imports only new ones. " +
-        "parent defaults to where the object was exported from, else the application; '/' is the project root. The XML is checked before CODESYS sees it, and element blocks copied with their ids get new ones. " +
-        "Then compiles and, for a visualization, returns a picture of it.",
+        "parent defaults to the active application, or the folder of it the object was exported from (a file from another application goes into the active one, and the reply says so); '/' is the project root. The reply names the parent by its full path. " +
+        "The XML is checked before CODESYS sees it, element blocks copied with their ids get new ones, and an editor showing a replaced object is closed first. An object that is gone after the import is put back from its backup, and the call fails. " +
+        "For a visualization the reply lists what the file changes, element by element. Then compiles and returns a picture of it.",
       inputSchema: z.object({
         file: z.string().optional().describe("The .export file (absolute, or relative to the workspace)"),
         xml: z.string().optional().describe("The XML itself, instead of file"),
-        parent: z.string().optional().describe("Object to import under, e.g. 'Visus' (default: where it was exported from, else the application; '/' for the project root)"),
+        parent: z.string().optional().describe("Object to import under, e.g. 'Visus' (default: the active application, or the folder of it the object came from; '/' for the project root)"),
         conflict: z.enum(["replace", "copy", "skip"]).optional().describe("An object of the same name exists: replace it (default), import a copy, or skip it"),
         compile: z.boolean().optional().describe("Compile afterwards (default true)"),
         backup: z.boolean().optional().describe("Export the objects it replaces first, to <project>_native/.backup (default true)"),
@@ -150,6 +175,25 @@ export function registerNativeActions(reg: RegisterAction, ctx: AppContext, run:
         const tmp = mkdtempSync(join(tmpdir(), "cmcp-import-"));
         const tmpFile = join(tmp, "import.export");
         writeFileSync(tmpFile, fixedXml, "utf8");
+        const backupDir = join(nativeDir(), ".backup");
+        // What the file changes in each visualization it replaces, from the backup the import writes first.
+        const changes = (): string[] => {
+          if (!backup || conflict !== "replace") return [];
+          const names = namesFrom(nativeDir());
+          const after = parseNative(fixedXml).objects.filter((o) => o.root && o.typeGuid === VISU_TYPE);
+          const out: string[] = [];
+          for (const o of after) {
+            const bf = join(backupDir, backupName(o.name, stamp));
+            if (!existsSync(bf)) continue;
+            const before = parseNative(readFileSync(bf, "utf8")).objects.find((x: NativeObject) => x.root && x.name.toLowerCase() === o.name.toLowerCase());
+            if (!before) continue;
+            const d = diffVisu(before, o, names);
+            const shown = d.slice(0, 40).map((l) => `  ${l}`);
+            if (d.length > 40) shown.push(`  ... (${d.length - 40} more)`);
+            out.push(d.length ? [`${o.name}: ${d.length} change(s)`, ...shown].join("\n") : `${o.name}: no element changes`);
+          }
+          return out;
+        };
         let reply: ImportReply;
         try {
           reply = await b.call<ImportReply>(
@@ -159,28 +203,40 @@ export function registerNativeActions(reg: RegisterAction, ctx: AppContext, run:
               ...(parent ? { parent } : parents.size === 1 && [...parents][0] ? { parent_guid: [...parents][0] } : {}),
               conflict,
               names: roots.map((o) => o.name),
-              ...(backup && conflict === "replace" ? { backup_dir: join(nativeDir(), ".backup"), stamp } : {}),
-              save: ctx.autosave,
+              ...(backup && conflict === "replace" ? { backup_dir: backupDir, stamp } : {}),
+              save: autosaveNow(ctx),
             },
             { timeoutMs: 300_000 },
           );
+        } catch (e) {
+          const what = changes();
+          if (e instanceof BridgeError && what.length) throw new Error([`${e.code}: ${e.message}`, "What the file changes (look there first):", ...what].join("\n"));
+          throw e;
         } finally {
           rmSync(tmp, { recursive: true, force: true });
         }
         const errors = reply.messages.filter((m) => m.severity === "error");
         const lines: string[] = [];
+        const msgs = reply.messages.map((m) => `\n- ${m.severity}: ${m.text}`).join("");
+        // First: an object the import lost (put back from its backup if it could be). Never report it as replaced.
+        if (reply.lost?.length) {
+          const what = reply.lost.map((l) => `${l.name}: ${l.restored ? `put back from ${l.backup}` : l.backup ? `NOT restored; its backup is ${l.backup}` : "NOT restored, and there is no backup"}`);
+          throw new Error(`CODESYS reported ${reply.result ?? "ok"}, but after importing ${source} under ${reply.parent} these objects were gone: ${what.join("; ")}.${msgs}`);
+        }
         if (!reply.objects.length) {
           const why = conflict === "skip" ? ` Every object in it (${roots.map((o) => o.name).join(", ")}) already exists under ${reply.parent}; conflict 'replace' or 'copy' imports it anyway.` : "";
-          const msgs = reply.messages.map((m) => `\n- ${m.severity}: ${m.text}`).join("");
           if (conflict !== "skip" || errors.length) throw new Error(`CODESYS imported nothing from ${source} (result ${reply.result ?? "unknown"}).${msgs}`);
           return `Nothing imported from ${source}.${why}`;
         }
         lines.push(`Imported ${source} under ${reply.parent} (result ${reply.result ?? "unknown"}):`);
+        if (reply.exported_from) lines.push(`(The file was exported from ${reply.exported_from}, outside the active application: imported into the active application. Pass parent to choose another place.)`);
         for (const o of reply.objects) lines.push(`- ${o.status} ${o.path} (${o.kind})`);
+        if (reply.closed_editors) lines.push(`Closed ${reply.closed_editors} editor(s) of the replaced object(s) in the CODESYS window first.`);
+        lines.push(...changes());
         if (reply.backups.length) lines.push(`Backup of what was replaced: ${reply.backups.map((x) => x.file).join(", ")} (import_native it to go back).`);
         if (fixed.length) lines.push(`Gave ${fixed.length} copied element(s) their own id: ${fixed.slice(0, 8).map((f) => `${f.object}${f.identifier ? ` '${f.identifier}'` : ""} ${f.from} -> ${f.to}`).join(", ")}.`);
         if (reply.messages.length) lines.push(`CODESYS said: ${reply.messages.slice(0, 10).map((m) => `${m.severity}: ${m.text}`).join("; ")}`);
-        if (ctx.autosave) lines.push(reply.saved ? "Project saved." : "");
+        if (reply.saved) lines.push("Project saved.");
         for (const o of reply.objects) ctx.cache?.touch(o.path, o.status === "added" ? "create" : "write");
         try {
           await deps.refresh();

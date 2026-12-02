@@ -27,16 +27,17 @@ panel to one tool.
 | Action | What it does |
 | --- | --- |
 | `help` | Lists the actions and their arguments, or one action's. |
-| `batch` | Runs up to 50 actions in one call, in order. Much faster than separate calls: nearly all of a session's time is the round trip between calls. Every step is checked first; it stops at the first failure unless `continueOnError`. |
-| `result` | Waits up to 50 s for a call that replied "still running" and returns its result. |
+| `batch` | Runs up to 50 actions in one call, in order. Much faster than separate calls: nearly all of a session's time is the round trip between calls. Every step is checked first; it stops at the first failure unless `continueOnError`. With autosave on, the project is saved once at the end of the batch, not after each change in it. |
+| `result` | Waits up to 50 s for a call that replied "still running" and returns its result. With nothing running, says what the last call did and when it finished, also a call whose client had stopped waiting. |
 | `wait` | Pauses up to 60 s, so a batch can let a simulation timer elapse. |
 | `codesys_status` | Connection state, CODESYS version, last project. Never waits on CODESYS. |
 | `open_project` | Open a `.project`, or a `.projectarchive` (extracted next to it, never over an existing project). Opened without version upgrades. Reports the compiler version and defines. Refuses to drop unsaved changes unless `discardChanges`. |
 | `create_project` | New project from CODESYS's `Standard.project` (default), `empty`, or your own template file. |
-| `save_project` / `close_project` | Save (optionally also as a `.projectarchive` snapshot), or close the project. |
+| `save_project` / `close_project` | Save (optionally also as a `.projectarchive` snapshot), or close the project. `close_project` returns once CODESYS has released the project's lock file (`.~u`), and says so if it is still held after 15 s. |
+| `set_active_application` | Lists the project's applications by their full paths (the active one marked), or makes one active, by its full path or its device's name. Object paths, `compile`, the simulation and `export_native`/`import_native` then work on it. |
 | `get_project_tree` | Objects with their kinds. Graphical objects (SFC, CFC, LD, FBD) are marked `[non-ST]`, objects excluded from the build `[excluded from build]`. |
 | `read_objects` | Declaration and implementation of up to 50 objects. LD, FBD, CFC and SFC bodies come as `create_graphical`'s description (with a note and the PLCopenXML when something doesn't fit it, such as function boxes in a rung); an SFC with branches comes as a `chart`, a CFC with its pages, areas and positions. |
-| `write_object` | Replace a declaration and/or implementation. The header must match the object (see [Declaration checks](#declaration-checks)). |
+| `write_object` | Replace a declaration and/or implementation. The header must match the object (see [Declaration checks](#declaration-checks)). `declarationFile` / `implementationFile` take the text from a file, for a text too long for one call. |
 | `create_object` | `program`, `function_block`, `function`, `method`, `property`, `action`, `interface`, `dut`, `gvl`, `persistent_vars` (a persistent variable list: `VAR_GLOBAL PERSISTENT RETAIN`), `folder`, optionally with code. |
 | `delete_object` / `rename_object` | Delete or rename an object. |
 | `search_code` | Text or regex search over all ST. |
@@ -85,7 +86,7 @@ panel to one tool.
 | `project_report` | A Markdown handover report next to the project (or at `path`): summary, tasks, I/O, device-tree mappings, alarms, HMI pages, libraries, devices, program structure, and a commissioning checklist built from the project. |
 | `export_sources` | The project as plain text in a folder (default `<project>_src`): one `.st` per object, graphical bodies as `.xml`, `project.txt` (tasks, libraries, devices, alarms) and `hmi.json`. Rewrites only changed files and removes files of deleted objects that an earlier export wrote (listed in `.codesys-export.json`). |
 | `export_native` | Objects as CODESYS's native XML, the format of CODESYS's own Export: one `.export` file per object in a folder (default `<project>_native`), with everything under it unless `recursive: false`. Any kind of object; made for visualizations drawn by hand, which PLCopenXML leaves empty. For a visualization the reply outlines its elements (type, name, position, then texts and variables, or every property with `outline: 'full'`), each property with its id in the file, and `_properties.txt` lists the ids of every property those elements have. `inline` returns the XML in the reply too, for a client that can't read files. See [Editing a visualization as XML](#editing-a-visualization-as-xml). |
-| `import_native` | Imports an `.export` file (or the XML itself) under the object it was exported from, else the application (`parent` to choose; `'/'` is the project root). An object of the same name is replaced in place and keeps its GUID (`conflict: 'replace'`, after a backup to `<project>_native/.backup`); `'copy'` imports a copy beside it (`Name_1`), `'skip'` imports only what doesn't exist. Checks the XML first (the line of the first error) and gives element blocks copied with their ids new ones. Then compiles and returns a picture of each visualization imported. Refused while the simulation runs. |
+| `import_native` | Imports an `.export` file (or the XML itself) into the active application, or the folder of it the object was exported from (`parent` to choose; `'/'` is the project root). A file whose parent lies in another application goes into the active one, and the reply says where it came from; the parent is always named by its full path. An object of the same name is replaced in place and keeps its GUID (`conflict: 'replace'`, after a backup to `<project>_native/.backup`); `'copy'` imports a copy beside it (`Name_1`), `'skip'` imports only what doesn't exist. Checks the XML first (the line of the first error), gives element blocks copied with their ids new ones, and closes the editor of an object it replaces (CODESYS's window). An object gone after the import is put back from its backup and the call fails. For a visualization, lists what the file changes element by element (also when CODESYS rejects it). Then compiles and returns a picture of each visualization imported. Refused while the simulation runs. |
 | `compare_sources` | The open project compared with an `export_sources` folder or another `.project` file (opened without updates for the comparison, then the open project is opened again): objects only in one of them, and a line diff per changed object (`max_lines` in all). `path` limits it to one object or folder. |
 
 Long actions send MCP progress notifications (`notifications/progress`) when the client asks for them with a progress token: the steps of an HMI export or a batch, and a heartbeat every 10 s.
@@ -161,7 +162,17 @@ What an edit can do:
 
 `import_native` replaces the visualization of the same name in place: the GUID stays, so
 frames that show it keep working. The version it
-replaced is kept in `<project>_native/.backup`; import that file to go back.
+replaced is kept in `<project>_native/.backup`; import that file to go back. The reply lists what
+the file changed against that backup, element by element:
+
+```text
+Visu_Main: 2 change(s)
+  Rectangle 'RectHello': Texts.Text [390574330] "Hello %s" -> "Changed %s"
+  added Rectangle 'RectCopy'
+```
+
+When CODESYS rejects a file ("One of the identified items was in an invalid format"), the same
+list comes with the error, so you know which element and property to look at.
 
 ## Object paths
 

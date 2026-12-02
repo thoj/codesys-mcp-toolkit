@@ -63,7 +63,14 @@ describe("reply before the client gives up", () => {
     expect(polls).toBeGreaterThan(1); // result waits at most 40 ms too
     expect(done.text).toMatch(/^wait finished after \d+ s:/);
     expect(done.text).toMatch(/Waited 400 ms/);
+    expect((await call("result")).text).toMatch(/^Nothing is running: every call has returned its result\. The last call, wait, finished \d+ s ago: Waited 400 ms/);
+  });
+
+  it("says what the last call did when nothing is running, so a write isn't sent twice", async () => {
+    const call = await connect(1_000);
     expect((await call("result")).text).toBe("Nothing is running: every call has returned its result.");
+    await call("wait", { ms: 5 });
+    expect((await call("result")).text).toMatch(/The last call, wait, finished \d+ s ago: Waited 5 ms/);
   });
 
   it("doesn't run a new call while one is running, and brings the earlier result along", async () => {

@@ -5,6 +5,7 @@
  * unique; transition conditions are connected inVariables; step outputs use
  * formalParameter "sfc"). The declaration is written as ST after the import.
  */
+import { autosaveNow } from "../autosave.js";
 import * as z from "zod/v4";
 import type { ActionResult, RegisterAction } from "../actions.js";
 import type { AppContext } from "../tools.js";
@@ -465,7 +466,7 @@ export function registerGraphicalActions(reg: RegisterAction, ctx: AppContext, r
         }
         const r = await ctx.bridge.call<{ added: string[]; messages?: { severity: string; text: string }[] }>("object.import_xml", { parent: a.parent, xml, save: false }, { timeoutMs: 120_000 });
         const path = r.added[0]!;
-        await ctx.bridge.call("object.write", { path, declaration: a.declaration, save: ctx.autosave });
+        await ctx.bridge.call("object.write", { path, declaration: a.declaration, save: autosaveNow(ctx) });
         const label = kinds[0] === "ladder" ? "ladder (LD)" : kinds[0] === "fbd" ? "FBD" : kinds[0] === "cfc" ? (chart?.pages ? "page-oriented CFC" : "CFC") : "SFC";
         const size = a.sfc
           ? ` with ${a.sfc.steps ? a.sfc.steps.length : stepNames(a.sfc.chart ?? []).length} steps`

@@ -161,6 +161,32 @@ def fit_visualization(se, size, key):
     return zoom
 
 
+def close_editors_of(se, guids):
+    """Closes the editor views in the CODESYS window that show one of these objects (GUIDs as
+    lowercase strings without braces); returns how many. A view names its object by ObjectGuid
+    (checked on SP22 Patch 3: CompoundVisualEditor.ObjectGuid). Called before import_native
+    replaces an object (issues.md #1: an object whose editor was open was lost on import)."""
+    if hasattr(se, "FAKE") or not guids:
+        return 0
+    env = _env()
+    if env is None:
+        return 0
+    frame = env.GetProperty("Engine").GetValue(None, None).Frame
+    n = 0
+    for v in list(frame.GetEditorViews()):
+        g = None
+        for holder in (v, getattr(v, "Editor", None)):
+            try:
+                g = str(holder.ObjectGuid).strip("{}").lower()
+                break
+            except Exception:
+                continue
+        if g in guids:
+            frame.CloseView(v)
+            n += 1
+    return n
+
+
 def close_visualizations(se):
     """Closes the visualization editors in the CODESYS window; returns how many. Called before
     the simulation goes offline: after a visualization editor showed a page online, the next
