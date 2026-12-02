@@ -22,7 +22,7 @@ SIM = {"online": None, "device": None, "project": None, "was_dirty": False, "for
 LOCKED = (
     "project.open", "project.open_new", "project.create_empty", "project.save", "project.close",
     "object.write", "object.create", "object.delete", "object.rename", "object.import_xml", "native.import",
-    "libraries.add", "libraries.remove", "libraries.pin", "task.configure", "build",
+    "libraries.add", "libraries.remove", "libraries.pin", "task.configure", "build", "application.set",
 )
 
 # Between single cycles: the command returns before the cycle has run.

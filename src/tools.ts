@@ -11,6 +11,7 @@ import { condition, listAlarms, registerAlarmActions } from "./codesys/alarm-too
 import { projectReport } from "./codesys/report.js";
 import { registerRecipeAction } from "./codesys/recipes.js";
 import { registerNativeActions } from "./codesys/native.js";
+import { autosaveNow } from "./autosave.js";
 import { describeGraphical } from "./codesys/graphical-read.js";
 import { codesysWindowShot } from "./codesys/window-shot.js";
 import { compareSources, describeComparison, readSourceDir } from "./codesys/compare.js";
@@ -68,6 +69,8 @@ export interface AppContext {
   startupProject?: string;
   /** The server log. */
   log?: (message: string) => void;
+  /** Set while a batch runs: changes don't save, the batch saves once at its end (see autosave.ts). */
+  deferSave?: { pending: boolean };
 }
 
 type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean };
@@ -250,7 +253,7 @@ export function formatBuild(messages: BuildMessage[]): { text: string; errors: n
 export function registerTools(server: McpServer, ctx: AppContext): void {
   const b = ctx.bridge;
   /** Tools that change the project are held while the user has paused Claude (panel). */
-  const HELD = new Set(["write_object", "create_object", "delete_object", "rename_object", "revert_object", "import_native", "add_library", "remove_library", "pin_library", "configure_task", "create_project", "open_project", "close_project", "codesys_sim_start", "codesys_sim_stop", "codesys_sim_control", "codesys_sim_cycle", "codesys_sim_write", "codesys_sim_force", "codesys_sim_unforce"]);
+  const HELD = new Set(["write_object", "create_object", "delete_object", "rename_object", "revert_object", "import_native", "set_active_application", "add_library", "remove_library", "pin_library", "configure_task", "create_project", "open_project", "close_project", "codesys_sim_start", "codesys_sim_stop", "codesys_sim_control", "codesys_sim_cycle", "codesys_sim_write", "codesys_sim_force", "codesys_sim_unforce"]);
   const actions = new Map<string, Action>();
   const reg: RegisterAction = (name, config, cb) => {
     actions.set(name, {
@@ -299,7 +302,7 @@ export function registerTools(server: McpServer, ctx: AppContext): void {
     const taken = await ctx.changes.sessionStart(project, async () => nodes);
     return (taken ? " Checkpoint 'session-start' saved (get_changes shows what changes from here)." : "") + shown;
   };
-  const save = () => ({ save: ctx.autosave });
+  const save = () => ({ save: autosaveNow(ctx) });
   // In attach mode the project is already open in the user's window: take it over.
   ctx.adoptProject = async () => {
     if (ctx.project) return;
@@ -328,7 +331,7 @@ export function registerTools(server: McpServer, ctx: AppContext): void {
     ctx.startupProject = undefined;
     return run(ctx, fn);
   };
-  const savedNote = (r: { saved?: boolean }) => (r.saved ? " Project saved." : ctx.autosave ? "" : " (not saved; call save_project)");
+  const savedNote = (r: { saved?: boolean }) => (r.saved ? " Project saved." : ctx.deferSave ? " (saved at the end of the batch)" : ctx.autosave ? "" : " (not saved; call save_project)");
   /**
    * A build. A visualization opened in CODESYS's window while the simulation ran makes every
    * later build fail with "Error while processing the visualization: Sending service failed,
@@ -473,10 +476,34 @@ export function registerTools(server: McpServer, ctx: AppContext): void {
     },
     async ({ discardChanges }) =>
       run(ctx, async () => {
-        const r = await b.call<{ closed: boolean }>("project.close", { discard_changes: !!discardChanges });
+        const r = await b.call<{ closed: boolean; lock_left?: string; lock_waited_ms?: number }>("project.close", { discard_changes: !!discardChanges });
         ctx.project = undefined;
         cache?.reset();
-        return r.closed ? "Project closed." : "No project was open.";
+        if (!r.closed) return "No project was open.";
+        if (r.lock_left) return `Project closed, but CODESYS still holds its lock file ${r.lock_left} after 15 s: another CODESYS opening the project now may hang. Wait, or check that no CODESYS has it open.`;
+        return `Project closed${r.lock_waited_ms ? ` (its lock file was released after ${Math.round(r.lock_waited_ms / 100) / 10} s)` : ""}.`;
+      }),
+  );
+
+  reg(
+    "set_active_application",
+    {
+      description:
+        "List the project's applications by their full paths (the active one marked), or make one the active application: compile, the simulation, export_native, import_native and the object paths then work on it. Give its full path (e.g. '/PLC2/Plc Logic/Application', as the list shows it) or its device's name. Checkpoints taken in another application don't compare with this one.",
+      inputSchema: z.object({ application: z.string().optional().describe("Full path of the application, or its device's name; leave out to list them") }),
+    },
+    async ({ application }) =>
+      run(ctx, async () => {
+        const r = await b.call<{ applications: { path: string; active: boolean }[]; active?: string; changed: boolean }>("application.set", application ? { application } : {}, { timeoutMs: 120_000 });
+        const list = r.applications.map((a) => `${a.active ? "* " : "  "}${a.path}`).join("\n");
+        if (!r.changed) return `Applications (* active):\n${list}`;
+        if (ctx.project) ctx.project.application = r.active;
+        try {
+          await exportNodes(); // the workspace cache follows the active application
+        } catch {
+          /* the cache is best effort */
+        }
+        return `Active application: ${r.active}. Object paths, compile, the simulation and export/import now work on it. Checkpoints from another application don't compare with it (take one with checkpoint).\nApplications (* active):\n${list}`;
       }),
   );
 
@@ -555,17 +582,30 @@ export function registerTools(server: McpServer, ctx: AppContext): void {
   reg(
     "write_object",
     {
-      description: "Replace the declaration and/or implementation text of an ST object. The declaration must keep the object's header (e.g. 'FUNCTION_BLOCK FB_Pump', 'METHOD Start : BOOL'); a GVL declaration starts with VAR_GLOBAL; property accessors hold only VAR blocks.",
+      description:
+        "Replace the declaration and/or implementation text of an ST object. The declaration must keep the object's header (e.g. 'FUNCTION_BLOCK FB_Pump', 'METHOD Start : BOOL'); a GVL declaration starts with VAR_GLOBAL; property accessors hold only VAR blocks. " +
+        "declarationFile / implementationFile take the text from a file instead (for a long text: write it to a file, then send its path).",
       inputSchema: z.object({
         path: pathArg,
         declaration: z.string().optional(),
         implementation: z.string().optional(),
+        declarationFile: z.string().optional().describe("A text file holding the declaration (absolute, or relative to the workspace), instead of declaration"),
+        implementationFile: z.string().optional().describe("A text file holding the implementation, instead of implementation"),
         skipHeaderCheck: z.boolean().optional().describe("Skip the header check (only if you know CODESYS accepts the change)"),
       }),
     },
-    async ({ path, declaration, implementation, skipHeaderCheck }) =>
+    async ({ path, declaration: declText, implementation: implText, declarationFile, implementationFile, skipHeaderCheck }) =>
       run(ctx, async () => {
-        if (declaration === undefined && implementation === undefined) throw new Error("Give declaration and/or implementation.");
+        const fromFile = (inline: string | undefined, file: string | undefined, part: string): string | undefined => {
+          if (file === undefined) return inline;
+          if (inline !== undefined) throw new Error(`Give ${part} or ${part}File, not both.`);
+          const p = absPath(ctx, file);
+          if (!existsSync(p)) throw new Error(`No file ${p} (${part}File).`);
+          return readFileSync(p, "utf8").replace(/^﻿/, "");
+        };
+        const declaration = fromFile(declText, declarationFile, "declaration");
+        const implementation = fromFile(implText, implementationFile, "implementation");
+        if (declaration === undefined && implementation === undefined) throw new Error("Give declaration and/or implementation (or declarationFile / implementationFile).");
         if (declaration !== undefined && !skipHeaderCheck) {
           const cur = (await b.call<{ objects: (TreeNode & { error?: string })[] }>("objects.read", { paths: [path] })).objects[0];
           if (!cur || cur.error) throw new Error(cur?.error ?? `No object ${path}`);
@@ -1315,7 +1355,25 @@ export function registerTools(server: McpServer, ctx: AppContext): void {
   });
   if (ctx.hmi) registerHmiActions(reg, ctx, ctx.hmi, (fn) => run(ctx, fn));
 
-  registerActionTool(server, actions, { replyAfterMs: ctx.replyAfterMs });
+  registerActionTool(server, actions, {
+    replyAfterMs: ctx.replyAfterMs,
+    batch: {
+      before: () => {
+        ctx.deferSave = { pending: false };
+      },
+      after: async (succeeded) => {
+        const d = ctx.deferSave;
+        ctx.deferSave = undefined;
+        if (!d?.pending || !succeeded) return undefined;
+        try {
+          await b.call("project.save", {}, { timeoutMs: 300_000 });
+          return "Project saved once, after the batch.";
+        } catch (e) {
+          return `Saving after the batch failed (${(e as Error).message}): call save_project.`;
+        }
+      },
+    },
+  });
 }
 
 /**

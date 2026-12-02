@@ -57,9 +57,13 @@ export function propertyNames(props: Record<string, string> = {}): Map<number, s
 const lineAt = (xml: string, i: number) => xml.slice(0, i).split("\n").length;
 const BAD_AMP = /&(?!(?:lt|gt|amp|quot|apos|#\d+|#x[0-9a-fA-F]+);)/;
 
-/** Why the XML isn't well-formed (with its line), or undefined when it is. */
+/**
+ * Why the XML isn't well-formed (with its line), or undefined when it is. Linear: a line number is
+ * worked out only for the error reported (counting lines at every tag took 108 s on a 3.8 MB page,
+ * and blocked the server meanwhile).
+ */
 export function checkWellFormed(xml: string): string | undefined {
-  const stack: { name: string; line: number }[] = [];
+  const stack: { name: string; at: number }[] = [];
   let roots = 0;
   const re = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<!DOCTYPE[^>]*>|<(\/?)([A-Za-z_][\w.:-]*)((?:\s+[\w.:-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>|([^<]+)|(<)/g;
   for (const m of xml.matchAll(re)) {
@@ -76,13 +80,14 @@ export function checkWellFormed(xml: string): string | undefined {
     if (m[1]) {
       const open = stack.pop();
       if (!open) return `line ${line()}: </${m[2]}> closes nothing`;
-      if (open.name !== m[2]) return `line ${line()}: </${m[2]}> closes <${open.name}> opened on line ${open.line}`;
+      if (open.name !== m[2]) return `line ${line()}: </${m[2]}> closes <${open.name}> opened on line ${lineAt(xml, open.at)}`;
       continue;
     }
     if (!stack.length && ++roots > 1) return `line ${line()}: a second root element <${m[2]}>`;
-    if (!m[4]) stack.push({ name: m[2], line: line() });
+    if (!m[4]) stack.push({ name: m[2], at: m.index });
   }
-  if (stack.length) return `<${stack[stack.length - 1]!.name}> opened on line ${stack[stack.length - 1]!.line} is never closed`;
+  const last = stack[stack.length - 1];
+  if (last) return `<${last.name}> opened on line ${lineAt(xml, last.at)} is never closed`;
   if (!roots) return "no element at all";
   return undefined;
 }
@@ -146,7 +151,8 @@ export function renumberCopies(xml: string): Renumbered {
     const object = /<Single Name="Name" Type="string">([^<]*)<\/Single>/.exec(seg)?.[1] ?? "?";
     const ids = [...seg.matchAll(/<Single Name="VisualElementId" Type="int">(\d+)<\/Single>/g)].map((m) => Number(m[1]));
     const gen = Number(/<Single Name="UniqueIdGenerator" Type="string">(\d+)<\/Single>/.exec(seg)?.[1] ?? 0);
-    let next = Math.max(gen, ...ids.map((n) => n + 1), 0);
+    let next = Math.max(gen, 0);
+    for (const n of ids) if (n + 1 > next) next = n + 1; // no spread: a page can have more ids than arguments allowed
     const seenIds = new Set<number>();
     const seenGuids = new Set<string>();
     let renumbered = false;
@@ -234,6 +240,60 @@ export function visuOutline(o: NativeObject, opts: OutlineOptions): string {
   for (const e of list?.children ?? []) element(e, 0);
   const head = `${o.name} (visualization${sizeX && sizeY ? `, ${sizeX} x ${sizeY}` : ""}, ${count} element(s))`;
   return [head, ...lines].join("\n");
+}
+
+interface FlatElement {
+  key: string;
+  label: string;
+  members: Map<number, string>;
+}
+
+/** Every element of a visualization (grouped ones too), keyed by its identification GUID. */
+function flatElements(o: NativeObject): FlatElement[] {
+  const out: FlatElement[] = [];
+  const walk = (e: El) => {
+    const ident = val(e, "VisualElementIdentifier");
+    const members = new Map<number, string>();
+    for (const m of named(named(e, "VisualElemMemberList"), "VisualElemMemberList")?.children ?? []) members.set(Number(val(m, "Id")), valueText(named(m, "Value")));
+    out.push({
+      key: (val(e, "VisualElementIdentification") ?? `#${val(e, "VisualElementId") ?? out.length}`).toLowerCase(),
+      label: `${val(e, "VisualElementName") ?? "element"}${ident ? ` '${ident}'` : ""}`,
+      members,
+    });
+    for (const sub of named(e, "Elements")?.children ?? []) walk(sub);
+  };
+  for (const e of named(named(o.object, "VisualElemList"), "VisualElementList")?.children ?? []) walk(e);
+  return out;
+}
+
+/**
+ * What an edit changed in a visualization, element by element: elements added and removed, and
+ * properties added, removed or changed (named where the map knows them). So when CODESYS rejects a
+ * file with "One of the identified items was in an invalid format", the reply says where to look.
+ */
+export function diffVisu(before: NativeObject, after: NativeObject, names: Map<number, string>): string[] {
+  const prop = (id: number) => `${names.get(id) ?? "?"} [${id}]`;
+  const short = (s: string) => (s.length > 60 ? `${s.slice(0, 60)}...` : s);
+  const old = new Map(flatElements(before).map((e) => [e.key, e] as const));
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  for (const e of flatElements(after)) {
+    seen.add(e.key);
+    const was = old.get(e.key);
+    if (!was) {
+      lines.push(`added ${e.label}`);
+      continue;
+    }
+    const changes: string[] = [];
+    for (const [id, v] of e.members) {
+      if (!was.members.has(id)) changes.push(`added ${prop(id)} = ${short(v)}`);
+      else if (was.members.get(id) !== v) changes.push(`${prop(id)} ${short(was.members.get(id)!)} -> ${short(v)}`);
+    }
+    for (const id of was.members.keys()) if (!e.members.has(id)) changes.push(`removed ${prop(id)}`);
+    if (changes.length) lines.push(`${e.label}: ${changes.slice(0, 6).join("; ")}${changes.length > 6 ? `; ... (${changes.length} changes)` : ""}`);
+  }
+  for (const [key, e] of old) if (!seen.has(key)) lines.push(`removed ${e.label}`);
+  return lines;
 }
 
 function findNamed(e: El, name: string): El | undefined {

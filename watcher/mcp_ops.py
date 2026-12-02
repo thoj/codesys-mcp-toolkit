@@ -170,7 +170,7 @@ class Ctx(object):
             nxt = _find(pool, part)
             if nxt is None:
                 where = "/".join(walked) or ("project root" if (absolute or self.app is None) else name_of(self.app))
-                hint = ", ".join(sorted(name_of(c) for c in pool)[:25])
+                hint = ", ".join(_closest(part, [name_of(c) for c in pool]))
                 raise OpError("not_found", "No object '%s' under %s. Children there: %s" % (part, where, hint or "(none)"))
             walked.append(name_of(nxt))
             cur = nxt
@@ -184,6 +184,28 @@ class Ctx(object):
             self.proj.save()
             return True
         return False
+
+
+def _closest(wanted, names, limit=25):
+    """Names for a not-found hint: the closest to wanted first (similar spelling, then names that
+    contain it or that it contains), then the rest alphabetically. The 25 alphabetically first
+    names alone often left out the object meant (issues.md #23)."""
+    low = wanted.lower()
+    first = []
+    try:
+        import difflib
+        by_low = {}
+        for n in names:
+            by_low.setdefault(n.lower(), n)
+        first = [by_low[m] for m in difflib.get_close_matches(low, list(by_low), 8, 0.5)]
+    except Exception:
+        first = []
+    first += [n for n in names if low and (low in n.lower() or n.lower() in low)]
+    out = []
+    for n in first + sorted(names, key=lambda x: x.lower()):
+        if n not in out:
+            out.append(n)
+    return out[:limit]
 
 
 def _find(objs, name):
@@ -497,8 +519,65 @@ def op_project_close(args):
         return {"closed": False}
     if _safe(lambda: c.proj.dirty, False) and not args.get("discard_changes"):
         raise OpError("unsaved_changes", "Project has unsaved changes. Save it, or pass discardChanges.")
+    path = to_text(_safe(lambda: c.proj.path, "")) or ""
     c.proj.close()
-    return {"closed": True}
+    out = {"closed": True}
+    # CODESYS releases the project's lock file (<project>.~u) a moment after close returns. A
+    # CODESYS opening the project before that hung in projects.open (issues.md #9): wait for it.
+    if path:
+        lock = os.path.splitext(path)[0] + ".~u"
+        waited = 0.0
+        limit = float(args.get("lock_wait_ms", 15000)) / 1000.0
+        while os.path.exists(lock) and waited < limit:
+            _pause(0.25)
+            waited += 0.25
+        if os.path.exists(lock):
+            out["lock_left"] = lock
+        elif waited:
+            out["lock_waited_ms"] = int(waited * 1000)
+    return out
+
+
+def _pause(seconds):
+    """Wait without freezing CODESYS's window (system.delay serves its message loop)."""
+    try:
+        se.system.delay(int(seconds * 1000))
+    except Exception:
+        import time
+        time.sleep(seconds)
+
+
+APP_TYPE = "639b491f-5557-464c-af91-1471bac9f549"
+
+
+def _applications(c):
+    return [o for o in c.proj.get_children(True) if (to_text(_safe(lambda: o.type)) or "").strip("{}").lower() == APP_TYPE]
+
+
+def op_application_set(args):
+    """List the project's applications by their full paths, or make one the active application
+    (by its full path, e.g. '/PLC2/Plc Logic/Application', or the name of its device). compile,
+    the simulation and export work on the active application."""
+    c = Ctx()
+    apps = _applications(c)
+    want = (args.get("application") or "").strip()
+
+    def rows(active):
+        return [{"path": "/" + "/".join(chain_names(a)), "active": guid_of(a) == active} for a in apps]
+
+    if not want:
+        return {"applications": rows(c.app_guid), "changed": False}
+    w = want.strip("/").lower()
+    match = [a for a in apps if "/".join(chain_names(a)).lower() == w]
+    if not match:
+        match = [a for a in apps if any(n.lower() == w for n in chain_names(a)[:-1])]
+    if len(match) != 1:
+        listed = ", ".join("/" + "/".join(chain_names(a)) for a in apps)
+        raise OpError("not_found" if not match else "ambiguous",
+                      "%s names %s application(s). Applications: %s. Give one by its full path." % (want, len(match) or "no", listed))
+    c.proj.active_application = match[0]
+    g = guid_of(match[0])
+    return {"applications": rows(g), "active": "/" + "/".join(chain_names(match[0])), "changed": True}
 
 
 def op_tree(args):
@@ -1386,6 +1465,7 @@ OPS = {
     "project.info": op_project_info,
     "project.save": op_project_save,
     "project.close": op_project_close,
+    "application.set": op_application_set,
     "tree": op_tree,
     "objects.read": op_objects_read,
     "object.write": op_object_write,

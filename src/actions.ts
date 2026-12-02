@@ -121,7 +121,14 @@ const batchInput = z.object({
 });
 
 /** Most of a session's time is the round trip between calls, not CODESYS: this saves those. */
-function batchAction(actions: Map<string, Action>): Action {
+/** Around a batch: before it runs, and after it (a line for its reply, e.g. the batch's one save). */
+export interface BatchHooks {
+  before(): void;
+  /** succeeded: how many steps succeeded (a batch whose only step failed changed nothing to save). */
+  after(succeeded: number): Promise<string | undefined>;
+}
+
+function batchAction(actions: Map<string, Action>, hooks?: BatchHooks): Action {
   return {
     description:
       "Run several actions in one call, in order, and get all their results back. Use this whenever you already know the next steps, for example several create_object or write_object calls and then compile, or a simulation step (codesys_sim_force, wait, codesys_sim_cycle, codesys_sim_read). Every step is checked first, and nothing runs if one is invalid. It stops at the first step that fails, unless continueOnError is true. A batch can't contain another batch.",
@@ -146,27 +153,43 @@ function batchAction(actions: Map<string, Action>): Action {
       }
       const out: string[] = [];
       let failed = false;
-      for (const [i, s] of steps.entries()) {
-        if (steps.length > 1) reportProgress(`step ${i + 1}/${steps.length}: ${s.name}`);
-        const r = await s.action.run(s.args);
-        out.push(`[${i + 1}/${steps.length}] ${s.name}${r.isError ? " FAILED" : ""}:\n${r.content.map((c) => (c.type === "text" ? c.text : "(an image: call this action on its own to see it)")).join("\n")}`);
-        failed ||= !!r.isError;
-        if (r.isError && !continueOnError) {
-          if (i + 1 < steps.length) out.push(`Stopped: the remaining ${steps.length - i - 1} step(s) were not run.`);
-          break;
+      let succeeded = 0;
+      hooks?.before();
+      try {
+        for (const [i, s] of steps.entries()) {
+          if (steps.length > 1) reportProgress(`step ${i + 1}/${steps.length}: ${s.name}`);
+          const r = await s.action.run(s.args);
+          out.push(`[${i + 1}/${steps.length}] ${s.name}${r.isError ? " FAILED" : ""}:\n${r.content.map((c) => (c.type === "text" ? c.text : "(an image: call this action on its own to see it)")).join("\n")}`);
+          failed ||= !!r.isError;
+          if (!r.isError) succeeded++;
+          if (r.isError && !continueOnError) {
+            if (i + 1 < steps.length) out.push(`Stopped: the remaining ${steps.length - i - 1} step(s) were not run.`);
+            break;
+          }
         }
+      } finally {
+        const note = await hooks?.after(succeeded);
+        if (note) out.push(note);
       }
       return reply(out.join("\n\n"), failed);
     },
   };
 }
 
-export function registerActionTool(server: McpServer, actions: Map<string, Action>, opts: { replyAfterMs?: number } = {}): void {
-  const all = new Map<string, Action>([["batch", batchAction(actions)], ...actions]);
+export function registerActionTool(server: McpServer, actions: Map<string, Action>, opts: { replyAfterMs?: number; batch?: BatchHooks } = {}): void {
+  const all = new Map<string, Action>([["batch", batchAction(actions, opts.batch)], ...actions]);
   const names = [...all.keys()];
   const replyAfterMs = opts.replyAfterMs ?? REPLY_AFTER_MS;
   /** The call that replied "still running" and hasn't handed over its result yet. */
   let running: Running | undefined;
+  /** The last call that finished, also one whose client had given up waiting: so result can say what happened. */
+  let last: { action: string; at: number; failed: boolean; text: string } | undefined;
+  const lastNote = () => {
+    if (!last) return "";
+    const ago = Math.round((Date.now() - last.at) / 1000);
+    const head = last.text.replace(/\s+/g, " ").trim();
+    return ` The last call, ${last.action}, finished ${ago} s ago${last.failed ? " and FAILED" : ""}: ${head.length > 400 ? `${head.slice(0, 400)} ...` : head}`;
+  };
   /** Waits for the running call: its result with a header, or undefined if it is still running. */
   const collect = async (): Promise<ActionResult | undefined> => {
     const r = running!;
@@ -197,7 +220,7 @@ export function registerActionTool(server: McpServer, actions: Map<string, Actio
         return known ? reply(usage(wanted, known)) : reply(`Unknown action '${wanted}'. Actions: ${names.join(", ")}.`, true);
       }
       if (action === "result") {
-        if (!running) return reply("Nothing is running: every call has returned its result.");
+        if (!running) return reply(`Nothing is running: every call has returned its result.${lastNote()}`);
         return (await collect()) ?? stillRunning(running);
       }
       const a = all.get(action)!;
@@ -213,6 +236,10 @@ export function registerActionTool(server: McpServer, actions: Map<string, Actio
       const token = ctx?.mcpReq?._meta?.progressToken as string | number | undefined;
       const req: ProgressRequest | undefined = token === undefined ? undefined : { progressToken: token, notify: (n) => (answered.done ? Promise.resolve() : ctx.mcpReq.notify(n)) };
       const call: Running = { action, started: Date.now(), promise: withProgress(req, action, () => a.run(parsed.data)), answered };
+      call.promise.then(
+        (r) => (last = { action, at: Date.now(), failed: !!r.isError, text: r.content.map((c) => (c.type === "text" ? c.text : "")).join(" ") }),
+        (e: Error) => (last = { action, at: Date.now(), failed: true, text: e.message }),
+      );
       const out = await within(call, replyAfterMs);
       answered.done = true;
       if (!out) {

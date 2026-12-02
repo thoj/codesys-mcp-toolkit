@@ -120,6 +120,7 @@ describe("MCP tools over the real watcher", () => {
         "revert_object",
         "save_project",
         "search_code",
+        "set_active_application",
         "show_in_codesys",
         "trace_record",
         "trace_setup",

@@ -174,9 +174,42 @@ def _import_handler(conflict, messages):
     return _Handler()
 
 
+def _abs_path(obj):
+    return "/" + "/".join(chain_names(obj))
+
+
+def _inside(obj, guid):
+    """obj is the object with this GUID, or lies under it."""
+    cur = obj
+    for _ in range(64):
+        if cur is None:
+            return False
+        if guid_of(cur) == guid:
+            return True
+        cur = _safe(lambda: cur.parent)
+    return False
+
+
+def _guids_under(objs):
+    out = set()
+    for o in objs:
+        out.add(guid_of(o))
+        for ch in _safe(lambda: list(o.get_children(True)), []) or []:
+            out.add(guid_of(ch))
+    return out
+
+
+def _do_import(c, container, at_root, f, flt, handler):
+    if at_root:
+        return c.proj.import_native(filename=f, filter=flt, handler=handler)
+    return container.import_native(f, flt, handler)
+
+
 def op_native_import(args):
-    """Import an .export file under a parent: the one named, else the object whose GUID the file
-    gives as parent (where it was exported from), else the application. '/' is the project root."""
+    """Import an .export file under a parent: the one named, else the active application. The
+    object the file names as its parent (where it was exported from) is used only when it lies in
+    the active application (a folder of it): a file from another application, or from a template
+    made in one, must not replace objects there (issues.md #2). '/' is the project root."""
     c = Ctx()
     conflict = args.get("conflict") or "replace"
     if conflict not in ("replace", "copy", "skip"):
@@ -186,14 +219,18 @@ def op_native_import(args):
         raise OpError("not_found", "No file %s." % f)
     parent = (args.get("parent") or "").strip()
     target = None
+    exported_from = None
     if parent == "/":
         target = None
     elif parent:
         target = c.resolve(parent)
     else:
-        if args.get("parent_guid"):
-            target = _by_guid(c, args["parent_guid"].strip("{}").lower())
-        if target is None:
+        origin = _by_guid(c, args["parent_guid"].strip("{}").lower()) if args.get("parent_guid") else None
+        if origin is not None and c.app_guid and _inside(origin, c.app_guid):
+            target = origin
+        else:
+            if origin is not None:
+                exported_from = _abs_path(origin)
             target = c.app
     container = target if target is not None else c.proj
     at_root = container is c.proj
@@ -225,32 +262,60 @@ def op_native_import(args):
                 plen = depth
             return not (name.lower() in taken and plen == depth)
 
+    closed = 0
+    if existing and conflict == "replace":
+        import mcp_ui
+        closed = _safe(lambda: mcp_ui.close_editors_of(se, _guids_under(existing)), 0) or 0
+
     messages = []
     handler = _import_handler(conflict, messages)
     try:
-        if at_root:
-            res = c.proj.import_native(filename=f, filter=flt, handler=handler)
-        else:
-            res = container.import_native(f, flt, handler)
+        res = _do_import(c, container, at_root, f, flt, handler)
     except Exception as e:
         raise OpError("codesys_error", "CODESYS couldn't import %s: %s" % (os.path.basename(f), to_text(e)))
+
+    # An object replaced must still be there. If it is gone, put its backup back once
+    # (issues.md #1: CODESYS reported ok and the object was gone).
+    lost = []
+    if conflict == "replace":
+        here = set(name_of(x).lower() for x in children(container))
+        for x in existing:
+            nm = name_of(x)
+            if nm.lower() in here:
+                continue
+            backup = ([b["file"] for b in backups if b["path"] == c.path_of(x) or b["path"].lower().endswith(nm.lower())] or [None])[0]
+            restored = False
+            if backup:
+                try:
+                    _do_import(c, container, at_root, backup, None, _import_handler("replace", []))
+                    restored = nm.lower() in set(name_of(y).lower() for y in children(container))
+                except Exception as e:
+                    messages.append({"severity": "error", "text": "restoring %s from %s: %s" % (nm, backup, to_text(e))})
+            lost.append({"name": nm, "backup": backup, "restored": restored})
+    lost_names = set(l["name"].lower() for l in lost)
 
     objects = []
     for x in children(container):
         g = guid_of(x)
         if g not in before:
             objects.append({"path": c.path_of(x), "kind": _kind(c, x), "status": "added"})
-        elif name_of(x).lower() in names and conflict == "replace":
+        elif name_of(x).lower() in names and conflict == "replace" and name_of(x).lower() not in lost_names:
             objects.append({"path": c.path_of(x), "kind": _kind(c, x), "status": "replaced"})
-    return {
+    out = {
         "result": to_text(res) if res is not None else None,
-        # (a new wrapper for every call in CODESYS: compare GUIDs, not objects)
-        "parent": "/" if at_root else (name_of(container) if guid_of(container) == c.app_guid else c.path_of(container)),
+        "parent": "/" if at_root else _abs_path(container),
         "objects": objects,
         "backups": backups,
         "messages": messages,
         "saved": c.save_if(args),
     }
+    if exported_from:
+        out["exported_from"] = exported_from
+    if closed:
+        out["closed_editors"] = closed
+    if lost:
+        out["lost"] = lost
+    return out
 
 
 mcp_ops.OPS.update({

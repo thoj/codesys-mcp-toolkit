@@ -17,11 +17,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the file (the CRC-32 of the property's node in the property view), and writes
     `_properties.txt` with the ids of every property those elements have.
   - The import replaces the object of the same name in place, keeping its GUID, after a backup to
-    `<project>_native/.backup`; `conflict: 'copy'` or `'skip'` instead. It goes back under the
-    object it was exported from. The XML is checked first, element blocks copied with their ids get
-    new ones (the build would fail with "non unique ids"), and it compiles and returns a picture of
-    each visualization.
-  - Checked in CODESYS V3.5 SP22 Patch 3 (`test/live/native.live.test.ts`).
+    `<project>_native/.backup`; `conflict: 'copy'` or `'skip'` instead. It goes into the active
+    application, or the folder of it the object was exported from: a file from another
+    application (or a template made in one) never replaces objects there, and the reply says where
+    it came from and names the parent by its full path. The XML is checked first, element blocks
+    copied with their ids get new ones (the build would fail with "non unique ids"), the editor of
+    an object it replaces is closed first (CODESYS's window), and an object gone after the import
+    is put back from its backup and the call fails. For a visualization the reply lists what the
+    file changes, element by element (also when CODESYS rejects the file). Then it compiles and
+    returns a picture of each visualization.
+  - Checked in CODESYS V3.5 SP22 Patch 3 (`test/live/native.live.test.ts`,
+    `test/live/native-window.live.test.ts`).
+- `set_active_application`: list a project's applications by their full paths, or make one active,
+  so `compile`, the simulation and `export_native` work on it without reopening the project.
+- `write_object` takes `declarationFile` / `implementationFile`: the text from a file, for a
+  declaration too long to send in one call.
 
 ### Changed
 
@@ -31,6 +41,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted. `--project` is opened with the first action that needs CODESYS (with the
   `session-start` checkpoint), unless `open_project` or `create_project` comes first. With
   `--attach` nothing changes: the attach script is still written at launch.
+- A batch saves the project once, at its end, instead of after every change in it: 32 deletes no
+  longer take 5.5 minutes of saving. Each step says "(saved at the end of the batch)".
+- `result` with nothing running says what the last call did and when it finished, also a call
+  whose client had stopped waiting, so a write isn't sent twice.
+- A not-found error lists the closest names first, not the first 25 alphabetically.
+
+### Fixed
+
+- A large `import_native` (an 8 MB page) blocked the server for minutes: the XML check counted
+  lines at every tag (108 s for 3.8 MB, now 53 ms). Meanwhile the 50 s "still running" reply couldn't
+  go out, the client timed out and the server looked unavailable.
+- `close_project` returns once CODESYS has released the project's lock file (`.~u`), so a CODESYS
+  opening the project right after it doesn't hang; it says so if the lock is still held after 15 s.
 
 ## [2.16.0] - 2026-12-04
 

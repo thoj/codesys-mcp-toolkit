@@ -532,6 +532,10 @@ class FakeProject(object):
 
     def close(self):
         projects.primary = None
+        # CODESYS releases the lock file on close (the fake at once)
+        lock = os.path.splitext(self.path)[0] + ".~u"
+        if os.path.exists(lock) and not os.path.exists(lock + ".held"):
+            os.remove(lock)
 
     def save_archive(self, path):
         with open(path, "w", encoding="utf-8") as f:
@@ -717,7 +721,14 @@ class _Projects(object):
             _sample(proj, "3.1.3.0" if raw.startswith("OLD-TEMPLATE") else "3.5.21.0")
             proj.ignores_simulation = raw.startswith("NO-SIMULATION")
             proj.online_to_controller = raw.startswith("ONLINE-CONTROLLER")
-            if raw.startswith("VISU"):
+            if raw.startswith("TWOAPPS"):
+                # A second controller with its own application (issues.md #2, #14).
+                dev2 = FakeObject("PLC2", G_DEVICE, None)
+                proj._roots.append(dev2)
+                app2 = FakeObject("Application", G_APP, FakeObject("Plc Logic", G_PLCLOGIC, dev2))
+                FakeLibMan(app2)
+                FakeObject("PLC_PRG2", G_POU, app2, "PROGRAM PLC_PRG2\nVAR\nEND_VAR\n", "")
+            if raw.startswith("VISU") or raw.startswith("TWOAPPS"):
                 # Hand-made visualizations: one under the application, one in a folder.
                 app = proj.active_application
                 FakeVisu("Visu_Main", app, [
@@ -930,6 +941,8 @@ def _import_native(target, filename, filt, handler):
     if isinstance(filename, (list, tuple)):
         filename = filename[0]
     doc = ET.parse(filename).getroot()  # raises on malformed XML, as CODESYS does
+    with open(filename, encoding="utf-8") as fh:
+        lose = "__LOSE__" in fh.read()  # drop what it replaces, as CODESYS did with an editor open
 
     def named(e, name):
         for c in e:
@@ -962,6 +975,9 @@ def _import_native(target, filename, filt, handler):
             if answer == NativeImportResolve.replace:
                 old = existing[0]
                 (target._roots if is_proj else target._children).remove(old)
+                changed = True
+                if lose:
+                    continue
                 o = _make(name, tguid, None if is_proj else target, obj, named, guid=old.guid)
                 if is_proj:
                     target._roots.append(o)

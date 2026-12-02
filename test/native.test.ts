@@ -2,9 +2,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
-import { checkWellFormed, crc32, parseNative, propertyNames, renumberCopies, VISU_TYPE, visuOutline } from "../src/codesys/native-xml.js";
+import { checkWellFormed, crc32, diffVisu, parseNative, propertyNames, renumberCopies, VISU_TYPE, visuOutline } from "../src/codesys/native-xml.js";
 import { ChangeStore } from "../src/codesys/changes.js";
 import { ProjectCache } from "../src/codesys/cache.js";
 import { Driver } from "../src/driver.js";
@@ -71,6 +72,35 @@ describe("native XML", () => {
     expect(r.xml).toContain('<Single Name="UniqueIdGenerator" Type="string">10</Single>');
     expect(renumberCopies(REAL)).toEqual({ xml: REAL, fixed: [] });
   });
+
+  it("lists what an edit changes, element by element (issues.md #10: a removed property)", () => {
+    const names = propertyNames();
+    // Remove the rectangle's text, move the button, delete the lamp.
+    const noText = REAL.replace(/\s*<Single Type="\{c694e3a2[^"]*\}" Method="IArchivable">\s*<Single Name="Id" Type="long">390574330<\/Single>\s*<Single Name="Value" Type="string">Hello %s<\/Single>\s*<\/Single>/, "");
+    const lamp = [...noText.matchAll(/ {12}<Single Type="\{f86c2928-8614-4cca-824b-e819ac4d58c4\}" Method="IArchivable">[\s\S]*?\r?\n {12}<\/Single>\r?\n/g)].find((m) => m[0].includes("Lamp1"))!;
+    const edited = noText.slice(0, lamp.index) + noText.slice(lamp.index + lamp[0].length);
+    const d = diffVisu(parseNative(REAL).objects[0]!, parseNative(edited).objects[0]!, names);
+    expect(d).toEqual(["Rectangle 'RectHello': removed Texts.Text [390574330]", "removed Lamp1 'GenElemInst_3'"]);
+    expect(diffVisu(parseNative(REAL).objects[0]!, parseNative(REAL).objects[0]!, names)).toEqual([]);
+  });
+
+  it("handles a large page quickly (a 3.8 MB page once took 108 s to check)", () => {
+    // 700 copies of the rectangle (about 9 MB), and an identification without an id at the end.
+    const m = /( {12}<Single Type="\{f86c2928[\s\S]*?\r?\n {12}<\/Single>\r?\n)/.exec(REAL)!;
+    const blocks = Array.from({ length: 700 }, (_, i) => m[1]!.replace(/(VisualElementId" Type="int">)0</, `$1${i + 10}<`).replace("3c5e9452-71ae-4a56-8559-fa4973f0b78e", randomUUID()));
+    const xml = (REAL.slice(0, m.index) + blocks.join("") + REAL.slice(m.index + m[1]!.length)).replace("</ExportFile>", '<Single Name="VisualElementIdentification" Type="System.Guid">11111111-2222-3333-4444-555555555555</Single></ExportFile>');
+    expect(xml.length).toBeGreaterThan(8_000_000);
+    const ms = (f: () => unknown) => {
+      const t = performance.now();
+      f();
+      return performance.now() - t;
+    };
+    expect(ms(() => expect(checkWellFormed(xml)).toBeUndefined())).toBeLessThan(10_000); // generous for a loaded machine: the quadratic check took minutes here
+    expect(ms(() => parseNative(xml))).toBeLessThan(10_000); // generous for a loaded machine: the quadratic check took minutes here
+    expect(ms(() => expect(renumberCopies(xml).fixed).toEqual([]))).toBeLessThan(10_000); // generous for a loaded machine: the quadratic check took minutes here
+    const v = parseNative(xml).objects[0]!;
+    expect(ms(() => visuOutline(v, { detail: "brief", names: propertyNames() }))).toBeLessThan(10_000); // generous for a loaded machine: the quadratic check took minutes here
+  });
 });
 
 describe("export_native / import_native over MCP (fake CODESYS)", () => {
@@ -129,7 +159,8 @@ describe("export_native / import_native over MCP (fake CODESYS)", () => {
     writeFileSync(file, edited);
     const r = await call("import_native", { file });
     expect(r.isError).toBe(false);
-    expect(r.text).toMatch(/Imported .*Visu_Main\.export under Application \(result ok\):\n- replaced Visu_Main \(visualization\)/);
+    expect(r.text).toMatch(/Imported .*Visu_Main\.export under \/Device\/Plc Logic\/Application \(result ok\):\n- replaced Visu_Main \(visualization\)/);
+    expect(r.text).toMatch(/Visu_Main: 2 change\(s\)\n  Rectangle 'RectHello': Texts\.Text \[390574330\] "Hello %s" -> "Changed %s"\n  added Rectangle 'RectCopy'/);
     expect(r.text).toMatch(/Backup of what was replaced: .*\.backup.*Visu_Main-.*\.export/);
     expect(r.text).toMatch(/Gave 1 copied element\(s\) their own id: Visu_Main 'RectCopy' 0 -> 6/);
     expect(r.text).toMatch(/Build: 0 error\(s\)/);
@@ -145,13 +176,13 @@ describe("export_native / import_native over MCP (fake CODESYS)", () => {
   it("imports back into the folder it came from, as a copy, or not at all", async () => {
     const file = join(dir, "Visu_native", "Visu_Pump.export");
     const r = await call("import_native", { file, compile: false });
-    expect(r.text).toMatch(/under Visus \(result ok\):\n- replaced Visus\/Visu_Pump/);
+    expect(r.text).toMatch(/under \/Device\/Plc Logic\/Application\/Visus \(result ok\):\n- replaced Visus\/Visu_Pump/);
     const copy = await call("import_native", { file, conflict: "copy", compile: false });
     expect(copy.text).toMatch(/- added Visus\/Visu_Pump_1 \(visualization\)/);
     expect(copy.text).not.toMatch(/Backup/);
     const skip = await call("import_native", { file, conflict: "skip", compile: false });
     expect(skip.isError).toBe(false);
-    expect(skip.text).toMatch(/Nothing imported .* Every object in it \(Visu_Pump\) already exists under Visus/);
+    expect(skip.text).toMatch(/Nothing imported .* Every object in it \(Visu_Pump\) already exists under \/Device\/Plc Logic\/Application\/Visus/);
     const root = await call("import_native", { file, parent: "/", compile: false });
     expect(root.text).toMatch(/under \/ \(result ok\):\n- added \/Visu_Pump/);
   });
@@ -159,7 +190,7 @@ describe("export_native / import_native over MCP (fake CODESYS)", () => {
   it("takes the XML itself, and refuses what isn't a native export before CODESYS sees it", async () => {
     const xml = readFileSync(join(dir, "Visu_native", "Visu_Main.export"), "utf8").replaceAll("Visu_Main", "Visu_New");
     const r = await call("import_native", { xml, compile: false });
-    expect(r.text).toMatch(/Imported the XML given under Application .*\n- added Visu_New/);
+    expect(r.text).toMatch(/Imported the XML given under \/Device\/Plc Logic\/Application .*\n- added Visu_New/);
     expect((await call("import_native", {})).text).toMatch(/Give either file or xml/);
     expect((await call("import_native", { xml: "<a>", file: "x.export" })).text).toMatch(/Give either file or xml/);
     const broken = await call("import_native", { xml: xml.slice(0, 3000) });
@@ -168,6 +199,35 @@ describe("export_native / import_native over MCP (fake CODESYS)", () => {
     expect(broken.text).toMatch(/^error: The XML given isn't well-formed/);
     expect((await call("import_native", { xml: "<project><pous/></project>" })).text).toMatch(/isn't a CODESYS native export/);
     expect((await call("import_native", { file: join(dir, "missing.export") })).text).toMatch(/No file/);
+  });
+
+  it("imports a file from outside the active application into it, and says so", async () => {
+    // The file names the device as its parent (as a file made in another application would): it goes into the active application.
+    const dev = await call("export_native", { paths: ["/Device"], recursive: false, outline: "none" });
+    const devGuid = parseNative(readFileSync(/-> (.*Device\.export)/.exec(dev.text)![1]!, "utf8")).objects[0]!.guid!;
+    const xml = readFileSync(join(dir, "Visu_native", "Visu_Main.export"), "utf8").replaceAll("Visu_Main", "Visu_Other").replace(/(<Single Name="ParentGuid" Type="System.Guid">)[^<]+/, `$1${devGuid}`);
+    const r = await call("import_native", { xml, compile: false });
+    expect(r.isError).toBe(false);
+    expect(r.text).toMatch(/under \/Device\/Plc Logic\/Application \(result ok\):\n\(The file was exported from \/Device, outside the active application: imported into the active application/);
+    expect(r.text).toMatch(/- added Visu_Other \(visualization\)/);
+  });
+
+  it("puts a replaced object back from its backup when CODESYS loses it, and fails", async () => {
+    // The fake drops an object replaced from a file marked __LOSE__, as CODESYS did with an editor open (issues.md #1).
+    const xml = readFileSync(join(dir, "Visu_native", "Visu_Main.export"), "utf8").replace("<ExportFile>", "<ExportFile><!--__LOSE__-->");
+    const r = await call("import_native", { xml, compile: false });
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/CODESYS reported ok, but after importing the XML given under \/Device\/Plc Logic\/Application these objects were gone: Visu_Main: put back from .*\.backup.*Visu_Main-.*\.export/);
+    expect((await call("get_project_tree")).text).toMatch(/Visu_Main/);
+  });
+
+  it("saves once at the end of a batch, not after every change", async () => {
+    const r = await call("batch", { calls: [{ action: "delete_object", args: { path: "Visus/Visu_Pump_1" } }, { action: "delete_object", args: { path: "Visu_Other" } }] });
+    expect(r.isError, r.text).toBe(false);
+    expect(r.text.match(/\(saved at the end of the batch\)/g)).toHaveLength(2);
+    expect(r.text).not.toMatch(/Project saved\.(?! once)/);
+    expect(r.text).toMatch(/Project saved once, after the batch\.$/);
+    expect((await call("delete_object", { path: "Visu_New" })).text).toMatch(/Project saved\./); // alone: saved at once, as before
   });
 
   it("is held while the user has paused Claude", async () => {

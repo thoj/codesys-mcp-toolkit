@@ -116,7 +116,7 @@ operation. [The reference](docs/reference.md) describes each one.
 
 | Area | Actions |
 | --- | --- |
-| **Projects** | `open_project` `create_project` `save_project` `close_project` `codesys_status` |
+| **Projects** | `open_project` `create_project` `save_project` `close_project` `set_active_application` `codesys_status` |
 | **Read code** | `get_project_tree` `read_objects` `search_code` `get_outline` |
 | **Change code** | `write_object` `create_object` `create_graphical` `delete_object` `rename_object` |
 | **Build** | `compile` |

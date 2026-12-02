@@ -64,7 +64,8 @@ describe("live CODESYS: a visualization as native XML, edited and imported back"
 
   it("imports a visualization exported from another project, compiles it and shows it", async () => {
     const r = await ok("import_native", { file: FIXTURE });
-    expect(r.text).toMatch(/under Application \(result ok\):\n- added Visu_Test \(visualization\)/);
+    // The fixture comes from another project: its parent isn't here, so it goes into the active application, named by its full path.
+    expect(r.text).toMatch(/under \/[^\n]+\/Application \(result ok\):\n- added Visu_Test \(visualization\)/);
     expect(r.text).toMatch(/- added Visualization Manager \(visualization manager\)/); // CODESYS adds it with the first visualization
     expect(r.text).toMatch(/Build: 0 error\(s\)/);
     expect(r.img, r.text).toBeTruthy();
@@ -98,6 +99,7 @@ describe("live CODESYS: a visualization as native XML, edited and imported back"
     const r = await ok("import_native", { file });
     expect(r.text).toMatch(/- replaced Visu_Test \(visualization\)/);
     expect(r.text).toMatch(/Gave 1 copied element\(s\) their own id: Visu_Test 'RectCopy' 0 -> \d+/);
+    expect(r.text).toMatch(/Visu_Test: 2 change\(s\)\n {2}Rectangle 'RectHello': Position\.X \[1649127785\] 20 -> 77; Texts\.Text \[390574330\] "Hello %s" -> "Changed %s"\n {2}added Rectangle 'RectCopy'/);
     expect(r.text).toMatch(/Backup of what was replaced: .*Visu_Test-/);
     expect(r.text).toMatch(/Build: 0 error\(s\)/);
     expect(r.img).toBeTruthy();
