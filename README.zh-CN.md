@@ -278,6 +278,7 @@ CODESYS 趋势需要脚本目前无法创建的趋势记录。已在 CODESYS V3.
 | **调试** | `breakpoint_set` `breakpoint_on_change` `breakpoint_clear` `debug_status` `debug_step` `debug_continue` `watch` |
 | **报警** | `alarm_list` `alarm_status` `alarm_acknowledge` `alarm_history` `create_alarm_history` |
 | **交接** | `project_report` `export_sources` `compare_sources` `create_recipes` |
+| **交换** | `export_native` `import_native` |
 | **HMI 画面** | `hmi_save_screen` `hmi_template` `hmi_screenshot` `hmi_export_codesys` `hmi_list` `hmi_delete_screen` `open_hmi` `hmi_save_symbol` `hmi_symbols` `hmi_delete_symbol` `hmi_translate` `hmi_pid` |
 | **辅助** | `batch` `wait` `help` `open_workspace` `show_in_codesys` |
 

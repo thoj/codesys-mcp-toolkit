@@ -7,7 +7,7 @@
 /** The panel view that fits what Claude is doing. "review" is decided by the panel. */
 export type View = "code";
 
-const CODE_TOOLS = new Set(["open_project", "create_project", "write_object", "create_object", "delete_object", "rename_object", "revert_object", "compile", "add_library", "remove_library", "configure_task"]);
+const CODE_TOOLS = new Set(["open_project", "create_project", "write_object", "create_object", "delete_object", "rename_object", "revert_object", "import_native", "compile", "add_library", "remove_library", "configure_task"]);
 
 /** Which view a tool belongs to (undefined for reads, which don't move the panel). */
 export function viewOf(tool: string): View | undefined {

@@ -508,7 +508,18 @@ class FakeProject(object):
         self.online_to_controller = False  # the application is already logged in to a controller
 
     def get_children(self, recursive=False):
-        return list(self._roots)
+        if not recursive:
+            return list(self._roots)
+        out = []
+        for r in self._roots:
+            out.append(r)
+            out.extend(r.get_children(True))
+        return out
+
+    def import_native(self, filename=None, filenames=None, filter=None, handler=None):
+        if filename is None and filenames is None:
+            raise ValueError("filename or filenames")
+        return _import_native(self, filename or filenames[0], filter, handler)
 
     def get_name(self):  # CODESYS projects don't expose this; mimic by raising
         raise AttributeError("get_name")
@@ -561,6 +572,8 @@ def _dump(proj):
             d["libs"] = o._libs
         if isinstance(o, FakeTask):
             d["pous"] = o.pous.names()
+        if isinstance(o, FakeVisu):
+            d["elements"] = o._elements
         return d
     return {"fake": True, "roots": [rec(r) for r in proj._roots]}
 
@@ -572,6 +585,8 @@ def _load(proj, data):
             o._libs = d.get("libs", [])
         elif d["type"] == G_TASK:
             o = FakeTask(d["name"], parent, d.get("pous", []))
+        elif d["type"] == G_VISU:
+            o = FakeVisu(d["name"], parent, [dict(e, members=[tuple(m) for m in e["members"]]) for e in d.get("elements", [])])
         else:
             o = FakeObject(d["name"], d["type"], parent, d["decl"], d["impl"], d["folder"], d["graphical"])
         o._device_version = d.get("device_version", "3.5.21.0")
@@ -599,6 +614,14 @@ class _Projects(object):
             _sample(proj, "3.1.3.0" if raw.startswith("OLD-TEMPLATE") else "3.5.21.0")
             proj.ignores_simulation = raw.startswith("NO-SIMULATION")
             proj.online_to_controller = raw.startswith("ONLINE-CONTROLLER")
+            if raw.startswith("VISU"):
+                # Hand-made visualizations: one under the application, one in a folder.
+                app = proj.active_application
+                FakeVisu("Visu_Main", app, [
+                    _visu_element(0, "Rectangle", "RectHello", 20, 30, 200, 60, {"m_StaticTexts.pstText": ("string", "Hello %s"), "m_pTextChanges..pVarText": ("string", "GVL_IO.rLevel")}),
+                    _visu_element(1, "Lamp", "LampRun", 300, 30, 50, 50, {"m_pVariable": ("string", "PLC_PRG.nCount")}),
+                ])
+                FakeVisu("Visu_Pump", FakeObject("Visus", G_FOLDER, app, folder=True), [_visu_element(0, "Button", "BtnStart", 10, 10, 120, 40, {"m_StaticTexts.pstText": ("string", "Start")})])
             if raw.startswith("MODULES"):
                 # A Machine Expert style controller: local I/O and an embedded function as modules.
                 dev = proj._roots[0]
@@ -634,6 +657,259 @@ class _System(object):
 
     def get_message_objects(self, cat, severities=None):
         return list(self._messages) if cat.startswith("{97") else []
+
+
+# ---------------------------------------------------------------- native XML (export_native)
+# The file's shape follows CODESYS V3.5 SP22's export (ExportFile > EntryList > IsRoot,
+# MetaObject, Object); import_native matches by name under the parent as CODESYS does:
+# replace keeps the GUID, skip imports a copy (Name_1), a renamed object is new.
+
+G_VISU = "f18bec89-9fef-401d-9953-2f11739a6808"
+# Property nodes of the fake elements: node id -> property path (CRC-32 of the node id is the member id).
+_VISU_NODES = [
+    ("m_StaticPosition", "Position", [("m_StaticPosition.iX", "Position.X"), ("m_StaticPosition.iY", "Position.Y"),
+                                       ("m_StaticPosition.iWidth", "Position.Width"), ("m_StaticPosition.iHeight", "Position.Height")]),
+    ("m_StaticTexts", "Texts", [("m_StaticTexts.pstText", "Texts.Text"), ("m_StaticTexts.pstToolTip", "Texts.Tooltip")]),
+    ("m_pTextChanges", "Text variables", [("m_pTextChanges..pVarText", "Text variables.Text variable")]),
+    ("m_pVariable", "Variable", []),
+]
+
+
+class NativeImportResolve(object):
+    replace = 1
+    skip = 2
+    cancel = 3
+
+
+class NativeImportHandler(object):
+    def conflict(self, name, existingObject, newguid):
+        return NativeImportResolve.replace
+
+    def progress(self, name, pastedObject, exception):
+        pass
+
+    def skipped(self, name):
+        pass
+
+
+class NativeExportReporter(object):
+    pass
+
+
+def _crc(s):
+    import zlib
+    return zlib.crc32(s.encode("utf-8")) & 0xFFFFFFFF
+
+
+def _visu_element(eid, name, ident, x, y, w, h, extra):
+    members = {"m_StaticPosition.iX": ("int", str(x)), "m_StaticPosition.iY": ("int", str(y)),
+               "m_StaticPosition.iWidth": ("int", str(w)), "m_StaticPosition.iHeight": ("int", str(h))}
+    members.update(extra)
+    return {"id": eid, "name": name, "ident": ident, "guid": str(uuid.uuid4()),
+            "members": [(_crc(k), t, v) for k, (t, v) in members.items()]}
+
+
+class _Node(object):
+    def __init__(self, nid, path, kids=()):
+        self.Id, self.Path, self._kids = nid, path, list(kids)
+        self.ChildCount = len(self._kids)
+
+    def GetChild(self, i):
+        return self._kids[i]
+
+
+class _ReadOnlyElement(object):
+    def __init__(self, el):
+        self.ElementName = el["name"]
+
+    def GetType(self):
+        return _NetType("_3S.CoDeSys.VisualElem.GenericVisualElem")
+
+    def GetAllSubElements(self):
+        return []
+
+    def GetPropertyRootNode(self):
+        return _Node("", "", [_Node(g, p, [_Node(i, q) for i, q in leaves]) for g, p, leaves in _VISU_NODES])
+
+
+class _NetType(object):
+    def __init__(self, name):
+        self.FullName = name
+
+
+class _ScriptElement(object):
+    def __init__(self, el):
+        self.id = el["id"]
+        self.ReadOnlyElement = _ReadOnlyElement(el)
+
+
+class FakeVisu(FakeObject):
+    def __init__(self, name, parent, elements):
+        FakeObject.__init__(self, name, G_VISU, parent)
+        self._elements = elements
+
+    @property
+    def visual_element_list(self):
+        return [_ScriptElement(e) for e in self._elements]
+
+
+def _esc(s):
+    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _entry_xml(o, root, parent_guid):
+    out = ['    <Single Type="{6198ad31-4b98-445c-927f-3258a0e82fe3}" Method="IArchivable">',
+           '      <Single Name="IsRoot" Type="bool">%s</Single>' % ("True" if root else "False"),
+           '      <Single Name="MetaObject" Type="{81297157-7ec9-45ce-845e-84cab2b88ade}" Method="IArchivable">',
+           '        <Single Name="Guid" Type="System.Guid">%s</Single>' % o.guid,
+           '        <Single Name="ParentGuid" Type="System.Guid">%s</Single>' % parent_guid,
+           '        <Single Name="Name" Type="string">%s</Single>' % _esc(o._name)]
+    if o.type == G_VISU:
+        out += ['        <Dictionary Type="{2c41fa04-1834-41c1-816e-303c7aa2c05b}" Name="Properties"><Entry><Key><Single Type="System.Guid">477d844b-9b2a-407e-90a4-d36fd6dde2fc</Single></Key><Value>',
+                '          <Single Type="{477d844b-9b2a-407e-90a4-d36fd6dde2fc}" Method="IArchivable"><Single Name="SizeX" Type="int">1024</Single><Single Name="SizeY" Type="int">768</Single></Single>',
+                '        </Value></Entry></Dictionary>']
+    out += ['        <Single Name="TypeGuid" Type="System.Guid">%s</Single>' % o.type,
+            '      </Single>',
+            '      <Single Name="Object" Type="{%s}" Method="IArchivable">' % o.type]
+    if o.type == G_VISU:
+        out += ['        <Single Name="UniqueIdGenerator" Type="string">%d</Single>' % (max([e["id"] for e in o._elements] + [0]) + 5),
+                '        <Single Name="VisualElemList" Type="{f285c9a3-7019-446b-b98c-ccec3a0af8fa}" Method="IArchivable">',
+                '          <List Name="VisualElementList" Type="{ef9d0b20-c96e-48db-b361-2ded4063150e}">']
+        for e in o._elements:
+            out += ['            <Single Type="{f86c2928-8614-4cca-824b-e819ac4d58c4}" Method="IArchivable">',
+                    '              <List Name="Elements" Type="System.Collections.ArrayList" />',
+                    '              <Single Name="VisualElemMemberList" Type="{17e26cd1-bb9b-47fe-a3d5-18fcd63b9c96}" Method="IArchivable">',
+                    '                <List Name="VisualElemMemberList" Type="{a4b83bea-3742-489c-9fe8-d96d68dba7ab}">']
+            for mid, t, v in e["members"]:
+                out += ['                  <Single Type="{c694e3a2-5c0b-4177-ab35-cb06bd5a6a02}" Method="IArchivable">',
+                        '                    <Single Name="Id" Type="long">%d</Single>' % mid,
+                        '                    <Single Name="Value" Type="%s">%s</Single>' % (t, _esc(v)),
+                        '                  </Single>']
+            out += ['                </List>',
+                    '              </Single>',
+                    '              <Single Name="VisualElementName" Type="string">%s</Single>' % e["name"],
+                    '              <Single Name="VisualElementTypeName" Type="string">VisuFbElemSimple</Single>',
+                    '              <Single Name="VisualElementIdentifier" Type="string">%s</Single>' % _esc(e["ident"]),
+                    '              <Single Name="VisualElementIdentification" Type="System.Guid">%s</Single>' % e["guid"],
+                    '              <Single Name="VisualElementId" Type="int">%d</Single>' % e["id"],
+                    '            </Single>']
+        out += ['          </List>', '        </Single>']
+    else:
+        if o._decl is not None:
+            out.append('        <Single Name="Declaration" Type="string">%s</Single>' % _esc(o._decl.text))
+        if o._impl is not None:
+            out.append('        <Single Name="Implementation" Type="string">%s</Single>' % _esc(o._impl.text))
+    out += ['      </Single>', '    </Single>']
+    return out
+
+
+def _export_native(self, destination, recursive=True, profile_name=None, reporter=None):
+    lines = ['<ExportFile>', '  <StructuredView Guid="{d9b2b2cc-ea99-4c3b-aa42-1e5c49e65b84}">',
+             '<Single xml:space="preserve" Type="{3daac5e4-660e-42e4-9cea-3711b98bfb63}" Method="IArchivable">',
+             '  <List2 Name="EntryList">']
+
+    def rec(o, root):
+        lines.extend(_entry_xml(o, root, o.parent.guid if o.parent is not None else "00000000-0000-0000-0000-000000000000"))
+        if recursive:
+            for c in o._children:
+                rec(c, False)
+    rec(self, True)
+    lines += ['  </List2>', '</Single>', '  </StructuredView>', '</ExportFile>']
+    with open(destination, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+
+
+FakeObject.export_native = _export_native
+
+
+def _import_native(target, filename, filt, handler):
+    import xml.etree.ElementTree as ET
+    if isinstance(filename, (list, tuple)):
+        filename = filename[0]
+    doc = ET.parse(filename).getroot()  # raises on malformed XML, as CODESYS does
+
+    def named(e, name):
+        for c in e:
+            if c.get("Name") == name:
+                return c
+        return None
+
+    entries = [e for e in doc.iter() if named(e, "MetaObject") is not None]
+    is_proj = isinstance(target, FakeProject)
+    kids = (lambda: target._roots) if is_proj else (lambda: target._children)
+    path = () if is_proj else tuple(_chain(target))
+    made = {}
+    changed = False
+    for e in entries:
+        meta, obj = named(e, "MetaObject"), named(e, "Object")
+        name, guid, tguid, pguid = (named(meta, k).text or "" for k in ("Name", "Guid", "TypeGuid", "ParentGuid"))
+        root = named(e, "IsRoot").text == "True"
+        if not root:
+            parent = made.get(pguid)
+            if parent is not None:
+                _make(name, tguid, parent, obj, named, guid=None)
+            continue
+        if filt is not None and not filt(name, guid, tguid, path):
+            continue
+        existing = [x for x in kids() if x._name.lower() == name.lower()]
+        if existing:
+            answer = handler.conflict(name, existing[0], guid) if handler is not None else NativeImportResolve.replace
+            if answer == NativeImportResolve.cancel:
+                break
+            if answer == NativeImportResolve.replace:
+                old = existing[0]
+                (target._roots if is_proj else target._children).remove(old)
+                o = _make(name, tguid, None if is_proj else target, obj, named, guid=old.guid)
+                if is_proj:
+                    target._roots.append(o)
+                made[guid] = o
+                changed = True
+                continue
+            n = 1
+            while any(x._name.lower() == ("%s_%d" % (name, n)).lower() for x in kids()):
+                n += 1
+            name = "%s_%d" % (name, n)
+            guid_new = None
+        else:
+            guid_new = guid if not any(x.guid == guid for x in projects.primary.get_children(True)) else None
+        o = _make(name, tguid, None if is_proj else target, obj, named, guid=guid_new)
+        if is_proj:
+            target._roots.append(o)
+        made[guid] = o
+        changed = True
+    if changed:
+        _mark_dirty()
+    return "ok" if changed else "no_changes"
+
+
+def _chain(o):
+    names = []
+    while o is not None:
+        names.insert(0, o._name)
+        o = o.parent
+    return names
+
+
+def _make(name, tguid, parent, obj, named, guid=None):
+    if tguid == G_VISU:
+        elements = []
+        lst = obj.find(".//List[@Name='VisualElementList']") if obj is not None else None
+        for el in (list(lst) if lst is not None else []):
+            ml = el.find(".//List[@Name='VisualElemMemberList']")
+            members = [(int(named(m, "Id").text), named(m, "Value").get("Type"), named(m, "Value").text or "") for m in (list(ml) if ml is not None else [])]
+            elements.append({"id": int(named(el, "VisualElementId").text), "name": named(el, "VisualElementName").text,
+                             "ident": named(el, "VisualElementIdentifier").text or "", "guid": named(el, "VisualElementIdentification").text,
+                             "members": members})
+        o = FakeVisu(name, parent, elements)
+    else:
+        d, i = (named(obj, "Declaration"), named(obj, "Implementation")) if obj is not None else (None, None)
+        o = FakeObject(name, tguid, parent, d.text or "" if d is not None else None, i.text or "" if i is not None else None, folder=tguid == G_FOLDER)
+    if guid:
+        o.guid = guid
+    return o
+
+
+FakeObject.import_native = lambda self, filenames, filter=None, handler=None: _import_native(self, filenames, filter, handler)
 
 
 projects = _Projects()

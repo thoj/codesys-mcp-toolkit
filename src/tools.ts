@@ -10,6 +10,7 @@ import { registerDeviceActions } from "./codesys/device-tools.js";
 import { condition, listAlarms, registerAlarmActions } from "./codesys/alarm-tools.js";
 import { projectReport } from "./codesys/report.js";
 import { registerRecipeAction } from "./codesys/recipes.js";
+import { registerNativeActions } from "./codesys/native.js";
 import { describeGraphical } from "./codesys/graphical-read.js";
 import { codesysWindowShot } from "./codesys/window-shot.js";
 import { compareSources, describeComparison, readSourceDir } from "./codesys/compare.js";
@@ -247,7 +248,7 @@ export function formatBuild(messages: BuildMessage[]): { text: string; errors: n
 export function registerTools(server: McpServer, ctx: AppContext): void {
   const b = ctx.bridge;
   /** Tools that change the project are held while the user has paused Claude (panel). */
-  const HELD = new Set(["write_object", "create_object", "delete_object", "rename_object", "revert_object", "add_library", "remove_library", "pin_library", "configure_task", "create_project", "open_project", "close_project", "codesys_sim_start", "codesys_sim_stop", "codesys_sim_control", "codesys_sim_cycle", "codesys_sim_write", "codesys_sim_force", "codesys_sim_unforce"]);
+  const HELD = new Set(["write_object", "create_object", "delete_object", "rename_object", "revert_object", "import_native", "add_library", "remove_library", "pin_library", "configure_task", "create_project", "open_project", "close_project", "codesys_sim_start", "codesys_sim_stop", "codesys_sim_control", "codesys_sim_cycle", "codesys_sim_write", "codesys_sim_force", "codesys_sim_unforce"]);
   const actions = new Map<string, Action>();
   const reg: RegisterAction = (name, config, cb) => {
     actions.set(name, {
@@ -323,8 +324,24 @@ export function registerTools(server: McpServer, ctx: AppContext): void {
     await b.call("project.open", { path: ctx.project.path }, { timeoutMs: 300_000 });
     return build();
   };
+  /** A build as compile reports it (and the workspace panel shows it). */
+  const compileReport = async (args: { check_all: boolean; deep: boolean; clean: boolean }): Promise<string> => {
+    const r = await buildWithReopen(args);
+    const f = formatBuild(r.messages);
+    if (cache) {
+      const counted = r.messages.filter((m) => /error|warning/i.test(m.severity));
+      cache.setCompile({
+        at: new Date().toISOString(),
+        errors: f.errors,
+        warnings: counted.length - f.errors,
+        messages: counted.map((m) => ({ severity: /error/i.test(m.severity) ? "error" : "warning", text: m.text, object: m.object, position: m.position, ...(m.length ? { length: m.length } : {}), ...(m.prefix ? { code: `${m.prefix}${m.number ?? ""}` } : {}) })),
+      });
+    }
+    const checked = r.steps?.includes("check_all") ? " Checked every POU, including those no task calls." : "";
+    return `${f.text}${checked}${r.steps?.includes("generate_code") ? " Code generated." : ""}`;
+  };
 
-  let caps: { restarts: number; list: Record<string, boolean | null> } | undefined;
+  let caps:{ restarts: number; list: Record<string, boolean | null> } | undefined;
   reg(
     "codesys_status",
     {
@@ -652,22 +669,7 @@ export function registerTools(server: McpServer, ctx: AppContext): void {
         clean: z.boolean().optional().describe("Clean first, for a build from scratch (default false)"),
       }),
     },
-    async ({ check_all, deep, clean }) =>
-      run(ctx, async () => {
-        const r = await buildWithReopen({ check_all: check_all ?? true, deep: !!deep, clean: !!clean });
-        const f = formatBuild(r.messages);
-        if (cache) {
-          const counted = r.messages.filter((m) => /error|warning/i.test(m.severity));
-          cache.setCompile({
-            at: new Date().toISOString(),
-            errors: f.errors,
-            warnings: counted.length - f.errors,
-            messages: counted.map((m) => ({ severity: /error/i.test(m.severity) ? "error" : "warning", text: m.text, object: m.object, position: m.position, ...(m.length ? { length: m.length } : {}), ...(m.prefix ? { code: `${m.prefix}${m.number ?? ""}` } : {}) })),
-          });
-        }
-        const checked = r.steps?.includes("check_all") ? " Checked every POU, including those no task calls." : "";
-        return `${f.text}${checked}${r.steps?.includes("generate_code") ? " Code generated." : ""}`;
-      }),
+    async ({ check_all, deep, clean }) => run(ctx, () => compileReport({ check_all: check_all ?? true, deep: !!deep, clean: !!clean })),
   );
 
   reg(
@@ -1277,6 +1279,12 @@ export function registerTools(server: McpServer, ctx: AppContext): void {
   registerDeviceActions(reg, ctx, (fn) => run(ctx, fn));
   registerAlarmActions(reg, ctx, (fn) => run(ctx, fn));
   registerRecipeAction(reg, ctx, (fn) => run(ctx, fn));
+  registerNativeActions(reg, ctx, (fn) => run(ctx, fn), {
+    compile: () => compileReport({ check_all: true, deep: false, clean: false }),
+    refresh: async () => {
+      await exportNodes();
+    },
+  });
   if (ctx.hmi) registerHmiActions(reg, ctx, ctx.hmi, (fn) => run(ctx, fn));
 
   registerActionTool(server, actions, { replyAfterMs: ctx.replyAfterMs });

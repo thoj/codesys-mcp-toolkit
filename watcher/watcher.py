@@ -308,6 +308,7 @@ def main(ui=False):
     log("watcher starting pid=%s parent=%s python=%s%s" % (PID, PARENT_PID, sys.version.split()[0], " (window shown)" if ui else ""))
     import scriptengine as se
     import mcp_ops
+    import mcp_native  # noqa: F401 (adds native export/import; before mcp_sim, which locks native.import)
     import mcp_sim  # noqa: F401 (adds its operations to mcp_ops.OPS)
     import mcp_visu  # noqa: F401 (adds the visualization operations)
     import mcp_lang  # noqa: F401 (adds signatures and cross-references)
@@ -374,6 +375,7 @@ def main_attach():
     import __builtin__
     import scriptengine as se
     import mcp_ops
+    import mcp_native  # noqa: F401 (adds native export/import; before mcp_sim, which locks native.import)
     import mcp_sim  # noqa: F401 (adds its operations to mcp_ops.OPS)
     import mcp_visu  # noqa: F401 (adds the visualization operations)
     import mcp_lang  # noqa: F401 (adds signatures and cross-references)

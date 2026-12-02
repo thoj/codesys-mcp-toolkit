@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `export_native` and `import_native`: any object as CODESYS's native XML (`.export`), the format of
+  CODESYS's own Export, to edit as text and import again. Made for visualizations drawn by hand
+  (PLCopenXML holds nothing of a visualization): export one, edit texts, variables, positions or
+  elements in the XML, import it back.
+  - The export outlines a visualization's elements with their properties, each named by its id in
+    the file (the CRC-32 of the property's node in the property view), and writes
+    `_properties.txt` with the ids of every property those elements have.
+  - The import replaces the object of the same name in place, keeping its GUID, after a backup to
+    `<project>_native/.backup`; `conflict: 'copy'` or `'skip'` instead. It goes back under the
+    object it was exported from. The XML is checked first, element blocks copied with their ids get
+    new ones (the build would fail with "non unique ids"), and it compiles and returns a picture of
+    each visualization.
+  - Checked in CODESYS V3.5 SP22 Patch 3 (`test/live/native.live.test.ts`).
+
 ## [2.15.0] - 2026-12-02
 
 ### Added

@@ -15,7 +15,7 @@ import { SFC_ELEMENT, SFC_ENTRY, SFC_EXIT, type Fbd, type Logic, type SfcAction,
 import { CFC_PAGE, type CfcArea, type CfcChart, type CfcElement } from "./cfc.js";
 import { CFC_DATA } from "./plcopen.js";
 
-interface El {
+export interface El {
   name: string;
   attrs: Record<string, string>;
   children: El[];

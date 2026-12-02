@@ -84,6 +84,8 @@ panel to one tool.
 | `create_recipes` | Recipes for setpoints as generated ST (`name`, `variables`, `recipes: {name: {variable: value}}`): `ST_Recipe_<name>`, `GVL_Recipe_<name>` (the recipes in a RETAIN array, and their names) and `PRG_Recipe_<name>` added to MainTask. `iApply := k` writes recipe k to the variables (through pointers, so program variables work too), `iSave := k` stores the current values in it; `iActive`, `sActive` say which was applied. The HMI widget `{type: 'recipe', recipe, recipes}` shows Apply and Save buttons in the browser and in CODESYS. Types are looked up in the declarations, or given as `{path, type}`. |
 | `project_report` | A Markdown handover report next to the project (or at `path`): summary, tasks, I/O, device-tree mappings, alarms, HMI pages, libraries, devices, program structure, and a commissioning checklist built from the project. |
 | `export_sources` | The project as plain text in a folder (default `<project>_src`): one `.st` per object, graphical bodies as `.xml`, `project.txt` (tasks, libraries, devices, alarms) and `hmi.json`. Rewrites only changed files and removes files of deleted objects that an earlier export wrote (listed in `.codesys-export.json`). |
+| `export_native` | Objects as CODESYS's native XML, the format of CODESYS's own Export: one `.export` file per object in a folder (default `<project>_native`), with everything under it unless `recursive: false`. Any kind of object; made for visualizations drawn by hand, which PLCopenXML leaves empty. For a visualization the reply outlines its elements (type, name, position, then texts and variables, or every property with `outline: 'full'`), each property with its id in the file, and `_properties.txt` lists the ids of every property those elements have. `inline` returns the XML in the reply too, for a client that can't read files. See [Editing a visualization as XML](#editing-a-visualization-as-xml). |
+| `import_native` | Imports an `.export` file (or the XML itself) under the object it was exported from, else the application (`parent` to choose; `'/'` is the project root). An object of the same name is replaced in place and keeps its GUID (`conflict: 'replace'`, after a backup to `<project>_native/.backup`); `'copy'` imports a copy beside it (`Name_1`), `'skip'` imports only what doesn't exist. Checks the XML first (the line of the first error) and gives element blocks copied with their ids new ones. Then compiles and returns a picture of each visualization imported. Refused while the simulation runs. |
 | `compare_sources` | The open project compared with an `export_sources` folder or another `.project` file (opened without updates for the comparison, then the open project is opened again): objects only in one of them, and a line diff per changed object (`max_lines` in all). `path` limits it to one object or folder. |
 
 Long actions send MCP progress notifications (`notifications/progress`) when the client asks for them with a progress token: the steps of an HMI export or a batch, and a heartbeat every 10 s.
@@ -123,9 +125,43 @@ action that can't work there says so instead of failing halfway.
 | `create_alarm_history`, `alarm_history`, alarms tile `history` | yes | not checked | not checked |
 | `find_device`, `add_device`, `device_parameters`, `configure_device` | yes | yes | not checked |
 | `project_report`, `export_sources` | yes | yes | not checked |
+| `export_native`, `import_native` (a visualization's round trip) | not checked | yes (Patch 3) | not checked |
 
 "Probe" means the CODESYS calls were checked by a probe script on that version,
 not through the action itself.
+
+## Editing a visualization as XML
+
+`export_native` writes a visualization as CODESYS's native XML. Each element is one
+`<Single Type="{f86c2928-...}">` block in `VisualElementList`, with its name
+(`VisualElementIdentifier`), type (`VisualElementName`, `VisualElementTypeName`), id
+(`VisualElementId`) and properties (`VisualElemMemberList`). A property is an `Id` and a
+`Value`: the id is the CRC-32 of the property's node in CODESYS's property view, so it is the
+same in every visualization and every language. The export's outline names each id
+(`Texts.Text [390574330] = "Hello %s"`), and `_properties.txt` lists the ids of every property
+those elements have, for adding one an element doesn't list yet.
+
+```text
+Visu_Main (visualization, 1024 x 768, 3 element(s))
+  #0 Rectangle 'RectHello' (VisuFbElemSimple) at 20,30 200x60
+    Texts.Text [390574330] = "Hello %s"
+    Text variables.Text variable [2477733581] = "GVL.sMsg"
+  #2 Lamp1 'GenElemInst_3' (VisuFbElemLamp) at 300,30 50x50
+    Variable [...] = "GVL.xLamp"
+```
+
+What an edit can do:
+
+- change a value: a text, a variable, a position (`Position.X` is `1649127785`), a colour;
+- delete an element: remove its block;
+- add an element: copy a block and change it. `import_native` gives the copy its own
+  `VisualElementId` and `VisualElementIdentification` (with the old ones the build fails with
+  "non unique ids");
+- import it as a new visualization: change its `Name` in `MetaObject`.
+
+`import_native` replaces the visualization of the same name in place: the GUID stays, so
+frames that show it keep working. The version it
+replaced is kept in `<project>_native/.backup`; import that file to go back.
 
 ## Object paths
 
