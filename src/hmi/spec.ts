@@ -400,6 +400,7 @@ export function screenVariables(s: Screen): string[] {
           else if (p.type === "symbol") (add(p.on), add(p.fault));
           else if (p.type === "pipe") add(p.flow);
           else if (p.type === "sensor") add(p.value);
+          else if (p.type === "instrument") (add(p.value), add(p.on)); // left out, the browser showed "-" for every reading
           else if (p.type === "lamp") add(p.on);
         }
         break;

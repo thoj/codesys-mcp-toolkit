@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so `compile`, the simulation and `export_native` work on it without reopening the project.
 - `write_object` takes `declarationFile` / `implementationFile`: the text from a file, for a
   declaration too long to send in one call.
+- `close_editors`: close the editors the toolkit opened in CODESYS's window (`show_in_codesys`,
+  `codesys_screenshot`'s `show`, the editors that follow a write), leaving yours open; `all`
+  closes every editor.
 
 ### Changed
 
@@ -54,6 +57,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   go out, the client timed out and the server looked unavailable.
 - `close_project` returns once CODESYS has released the project's lock file (`.~u`), so a CODESYS
   opening the project right after it doesn't hang; it says so if the lock is still held after 15 s.
+- The browser HMI (`open_hmi`, `hmi_screenshot`) showed "-" for instrument readings: an
+  instrument's `value` and `on` weren't read from the simulation.
+- `hmi_export_codesys` exported again keeps a start page chosen among the HMI's pages in CODESYS,
+  and keeps a page made a dialog in CODESYS a dialog, instead of resetting both.
+- `codesys_sim_start` opens the project again and logs in once more when the login fails ("Login
+  failed"), which reopening by hand used to cure.
+- With CODESYS's window, an idle watcher may go 120 s without a heartbeat before it counts as hung
+  (was 15 s): a busy window between requests was reported as "the CODESYS window stopped responding"
+  during a deep build that then succeeded.
+- `show_in_codesys` no longer promises that a visualization runs live in its editor during the
+  simulation (it may stay in design view, and the simulation serves no WebVisu): `open_hmi` shows an
+  HMI live.
 
 ## [2.15.0] - 2026-12-02
 

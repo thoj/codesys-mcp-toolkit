@@ -86,6 +86,13 @@ describe("live CODESYS with its window: import_native over an open editor, and f
     }
   }, LONG);
 
+  it("closes the editors it opened, and only those (issues.md #3, #16)", async () => {
+    await ok("show_in_codesys", { path: "Visu_Test" });
+    await ok("show_in_codesys", { path: "GVL" });
+    expect((await ok("close_editors")).text).toBe("Closed 2 editor(s) the toolkit had opened.");
+    expect((await ok("close_editors")).text).toBe("No editor the toolkit opened was open.");
+  }, LONG);
+
   it("imports a file whose parent lies outside the active application into it, and says where it came from (issues.md #2)", async () => {
     const dev = await ok("export_native", { paths: ["/" + (await ok("set_active_application")).text.split("\n")[1]!.replace(/^\* \//, "").split("/")[0]], recursive: false, outline: "none" });
     const devGuid = parseNative(readFileSync(/-> (.*\.export)/.exec(dev.text)![1]!, "utf8")).objects[0]!.guid!;

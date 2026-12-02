@@ -60,6 +60,15 @@ describe("CODESYS's own simulation", () => {
     expect((await call("codesys_sim_write", { values: { [COUNT]: "5" } })).isError).toBe(true);
   });
 
+  it("opens the project again and logs in once more when the login fails (issues.md #22)", async () => {
+    await open("LOGIN-FAILS");
+    const r = await call("codesys_sim_start");
+    expect(r.isError, r.text).toBe(false);
+    expect(r.text).toMatch(/The first login failed; the project was opened again and the second one worked\. The project is locked until codesys_sim_stop/);
+    expect((await call("codesys_sim_status")).text).not.toMatch(/not running/);
+    await call("codesys_sim_stop");
+  });
+
   it("runs, writes, forces and takes exact cycles", async () => {
     await open();
     expect((await call("codesys_sim_start")).text).toMatch(/application stop\..*locked until codesys_sim_stop/);

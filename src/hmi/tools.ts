@@ -339,12 +339,13 @@ Draw in the symbol's box (viewBox, default 100x100) with g, path, rect, circle, 
             warnings.push(...r.warnings.map((w) => `${d.name}: ${w}`));
             builtNames.push(d.name);
           }
-          const built = await b.call<{ name: string; elements: number; warnings: string[]; frames?: { visu: string; created: boolean }[] }>(
+          const built = await b.call<{ name: string; elements: number; warnings: string[]; frames?: { visu: string; created: boolean }[]; kept_dialog?: boolean }>(
             "visu.build",
             { name: plan.visu, replace: true, background: plan.background, elements: plan.elements, image_pool: plan.imagePool, images, size: plan.size, save: ctx.autosave },
             { timeoutMs: 900_000 },
           );
           warnings.push(...built.warnings.map((w) => `${plan.visu}: ${w}`));
+          if (built.kept_dialog) notes.push(`${plan.visu} stays a dialog, as it was made in CODESYS.`);
           for (const f of built.frames ?? [])
             notes.push(f.created ? `${plan.visu}: created an empty ${f.visu} for its frame; fill it in CODESYS, exports leave it as it is.` : `${plan.visu}: frame shows ${f.visu} (yours, left as it is).`);
           builtNames.push(`${built.name} (${built.elements} elements)`);
@@ -382,12 +383,17 @@ Draw in the symbol's box (viewBox, default 100x100) with g, path, rect, circle, 
             warnings.push(`user groups: ${(e as Error).message}`);
           }
         } else notes.push("No Login button and no visualization user management: no page has Login (screen login).");
-        // Start on the first page; the clients use the panel size.
+        // Start on the first page, unless another of the HMI's pages was made the start page in CODESYS
+        // since the last export (CODESYS makes the first visualization it builds the start page by
+        // itself, so only a start page that differs from the one the last export set was chosen); the clients use the panel size.
         const startPage = `Visu_${all[0]!.name}`;
         const cv = canvasOf(all[0]!);
         try {
-          const m = await b.call<{ updated: string[]; warnings: string[] }>("visu.manager", { start: startPage, width: cv.w, height: cv.h, save: ctx.autosave });
-          notes.push(`Start page ${startPage} at ${cv.w}x${cv.h} in ${m.updated.join(", ") || "no client"}.`);
+          const last = hmi.exportedStart();
+          const m = await b.call<{ updated: string[]; warnings: string[]; kept_start?: string[] }>("visu.manager", { start: startPage, ...(last ? { keep_start: all.map((s) => `Visu_${s.name}`), last_start: last } : {}), width: cv.w, height: cv.h, save: ctx.autosave });
+          hmi.setExportedStart(startPage);
+          if (m.kept_start?.length) notes.push(`Start page ${m.kept_start.join(", ")} kept (chosen in CODESYS), at ${cv.w}x${cv.h} in ${m.updated.join(", ") || "no client"}.`);
+          else notes.push(`Start page ${startPage} at ${cv.w}x${cv.h} in ${m.updated.join(", ") || "no client"}.`);
           warnings.push(...m.warnings);
         } catch (e) {
           warnings.push(`visualization manager: ${(e as Error).message}`);

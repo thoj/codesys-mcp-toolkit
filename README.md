@@ -131,7 +131,7 @@ operation. [The reference](docs/reference.md) describes each one.
 | **Alarms** | `alarm_list` `alarm_status` `alarm_acknowledge` `alarm_history` `create_alarm_history` |
 | **Handover** | `project_report` `export_sources` `compare_sources` `create_recipes` |
 | **Exchange** | `export_native` `import_native` |
-| **Helpers** | `batch` `wait` `help` `open_workspace` `show_in_codesys` |
+| **Helpers** | `batch` `wait` `help` `open_workspace` `show_in_codesys` `close_editors` |
 
 `batch` runs up to 50 actions in one call, which is much faster than separate
 calls.
@@ -276,7 +276,9 @@ alarm counts). Claude gets a picture of the result.
 
 A multi-page HMI comes out as one visualization per page with the rail of
 page buttons, the first page as the start page of TargetVisu and WebVisu at
-the panel size, faceplates as CODESYS dialogs, the pages' alarms in CODESYS's
+the panel size (another of its pages chosen as start page in CODESYS stays the
+start page when you export again, and a page made a dialog stays a dialog),
+faceplates as CODESYS dialogs, the pages' alarms in CODESYS's
 alarm management (Alarm Configuration, with timestamps and acknowledge in the
 PLC), and user groups (Operator, Maintenance, Admin) behind a Login button.
 Users and passwords are yours to add in the Visualization Manager.
@@ -447,6 +449,10 @@ While the simulation runs, the open editors show live values, as in CODESYS's ow
 online mode:
 
 ![The same window during the simulation: PLC_PRG shows xEnable and xOn as TRUE](docs/images/codesys-window-sim.png)
+
+A visualization editor may stay in design view during the simulation, and the
+simulation serves no WebVisu: check an HMI live with `open_hmi` in the browser.
+`close_editors` closes the editors the toolkit opened and leaves yours open.
 
 The window is yours to close. Closing it stops the toolkit's script in it, and
 CODESYS closes as usual, asking about unsaved changes. The next tool call starts

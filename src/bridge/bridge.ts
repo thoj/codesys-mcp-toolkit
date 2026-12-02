@@ -100,6 +100,8 @@ interface WatcherResult {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** With CODESYS's window: how long an idle watcher may go without a heartbeat before it counts as hung. */
+export const WINDOW_IDLE_MS = 120_000;
 
 /** What to do about a start-up failure CODESYS explains in its output. */
 export function startupHint(output: string): string {
@@ -532,7 +534,13 @@ export class CodesysBridge {
       if (hb.deadline && Date.now() > hb.deadline * 1000 + this.opts.hungGraceMs) return "hung";
       return "busy";
     }
-    return hb.ageMs > this.opts.staleHeartbeatMs ? "hung" : "healthy";
+    // An idle watcher beats from CODESYS's own thread. With the window, that thread can be busy for
+    // a while between requests (a project being loaded or saved, a background build, the user in
+    // the window), and a request waits meanwhile: that is no hang. A deep build was reported as
+    // "the window stopped responding" and succeeded when tried again (issues.md #7). Dialogs are
+    // found separately (dialog.json), and a busy request has its own deadline.
+    const staleMs = this.keepsWindow ? Math.max(this.opts.staleHeartbeatMs, WINDOW_IDLE_MS) : this.opts.staleHeartbeatMs;
+    return hb.ageMs > staleMs ? "hung" : "healthy";
   }
 
   /** Snapshot that never waits on the watcher. */

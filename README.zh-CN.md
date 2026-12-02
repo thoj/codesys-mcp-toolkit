@@ -280,7 +280,7 @@ CODESYS 趋势需要脚本目前无法创建的趋势记录。已在 CODESYS V3.
 | **交接** | `project_report` `export_sources` `compare_sources` `create_recipes` |
 | **交换** | `export_native` `import_native` |
 | **HMI 画面** | `hmi_save_screen` `hmi_template` `hmi_screenshot` `hmi_export_codesys` `hmi_list` `hmi_delete_screen` `open_hmi` `hmi_save_symbol` `hmi_symbols` `hmi_delete_symbol` `hmi_translate` `hmi_pid` |
-| **辅助** | `batch` `wait` `help` `open_workspace` `show_in_codesys` |
+| **辅助** | `batch` `wait` `help` `open_workspace` `show_in_codesys` `close_editors` |
 
 `batch` 可以在一次调用中执行最多 50 个操作，比逐个调用快得多。
 

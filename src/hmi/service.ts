@@ -29,6 +29,8 @@ interface HmiFile {
   symbols?: SymbolLib;
   /** Translations per language code: original text -> translated text (hmi_translate). */
   translations?: Record<string, Record<string, string>>;
+  /** The start page hmi_export_codesys set last: one that differs from it was chosen in CODESYS. */
+  exportedStart?: string;
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -70,6 +72,7 @@ export class HmiService {
       screens: data.screens,
       ...(data.symbols && Object.keys(data.symbols).length ? { symbols: data.symbols } : {}),
       ...(data.translations && Object.keys(data.translations).length ? { translations: data.translations } : {}),
+      ...(data.exportedStart ? { exportedStart: data.exportedStart } : {}),
     };
     writeFileSync(f, `${JSON.stringify(out, null, 2)}\n`, "utf8");
     return f;
@@ -107,6 +110,16 @@ export class HmiService {
 
   translations(): Record<string, Record<string, string>> {
     return this.read().translations ?? {};
+  }
+
+  /** The start page the last export set (undefined before the first export). */
+  exportedStart(): string | undefined {
+    return this.read().exportedStart;
+  }
+
+  setExportedStart(name: string): void {
+    const data = this.read();
+    this.store({ ...data, screens: data.screens ?? [], exportedStart: name });
   }
 
   /** Adds (or with replace, sets) one language's translations; returns how many it holds now. */
