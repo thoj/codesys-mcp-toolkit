@@ -44,7 +44,7 @@ describe("show_in_codesys", () => {
     client = new Client({ name: "t", version: "1" });
     await client.connect(b);
     const r = await client.callTool({ name: "codesys", arguments: { action: "show_in_codesys", args: { path: "Visu_Tanks" } } });
-    expect((r.content as { text: string }[])[0]!.text).toBe("Opened Visu_Tanks in the CODESYS window, zoomed to 46 % so the whole page shows.");
+    expect((r.content as { text: string }[])[0]!.text).toBe("Opened Visu_Tanks in the CODESYS window, zoomed to 46 % so the whole page shows. close_editors closes it again.");
     expect(calls).toContain("ui.open");
   });
 });

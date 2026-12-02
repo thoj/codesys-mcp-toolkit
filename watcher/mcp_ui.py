@@ -78,7 +78,41 @@ def open_editor(se, obj):
     objects = env.GetProperty("ObjectMgr").GetValue(None, None)
     stub = objects.GetMetaObjectStub(se.projects.primary.handle, obj.guid)
     engine.Frame.OpenEditorView(stub, Guid.Empty, None)
+    OPENED.add(str(obj.guid).strip("{}").lower())
     return "opened"
+
+
+# GUIDs of the objects the toolkit opened in an editor (show_in_codesys, codesys_screenshot, the
+# editors that follow a write): close_opened closes those and leaves the user's own editors open.
+OPENED = set()
+
+
+def _view_guid(v):
+    for holder in (v, getattr(v, "Editor", None)):
+        try:
+            return str(holder.ObjectGuid).strip("{}").lower()
+        except Exception:
+            continue
+    return None
+
+
+def close_opened(se, everything=False):
+    """Closes the editors the toolkit opened (everything: every editor view); returns how many."""
+    if hasattr(se, "FAKE"):
+        n = 0 if everything else len(OPENED)
+        OPENED.clear()
+        return n
+    env = _env()
+    if env is None:
+        return 0
+    frame = env.GetProperty("Engine").GetValue(None, None).Frame
+    n = 0
+    for v in list(frame.GetEditorViews()):
+        if everything or _view_guid(v) in OPENED:
+            frame.CloseView(v)
+            n += 1
+    OPENED.clear()
+    return n
 
 
 def _give_room(se, control):
@@ -174,15 +208,10 @@ def close_editors_of(se, guids):
     frame = env.GetProperty("Engine").GetValue(None, None).Frame
     n = 0
     for v in list(frame.GetEditorViews()):
-        g = None
-        for holder in (v, getattr(v, "Editor", None)):
-            try:
-                g = str(holder.ObjectGuid).strip("{}").lower()
-                break
-            except Exception:
-                continue
+        g = _view_guid(v)
         if g in guids:
             frame.CloseView(v)
+            OPENED.discard(g)
             n += 1
     return n
 

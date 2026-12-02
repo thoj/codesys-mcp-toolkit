@@ -276,6 +276,11 @@ describe("texts on a process diagram", () => {
     expect(textWarnings(tight, 0.5, BUILTIN_SYMBOLS).join(" ")).toMatch(/has no free place/);
   });
 
+  it("reads an instrument's reading and switch state from the simulation (issues.md #21: the browser showed '-')", () => {
+    const s = screenSchema.parse({ name: "I", title: "I", widgets: [{ type: "process", at: [1, 1, 12, 8], items: [{ type: "tank", id: "T-1", x: 30, y: 50, w: 20, h: 40 }, { type: "instrument", tag: "TT-101", x: 60, y: 30, at: "T-1.right", value: "PLC_PRG.rTemp", unit: "°C" }, { type: "instrument", tag: "LSH-101", x: 60, y: 60, at: "T-1.right-high", on: "PLC_PRG.xHigh" }] }] });
+    expect(screenVariables(s)).toEqual(expect.arrayContaining(["PLC_PRG.rTemp", "PLC_PRG.xHigh"]));
+  });
+
   it("shows an equipment's own value under its name, as plain text, in the browser and CODESYS", () => {
     const s = screenSchema.parse({ name: "P", title: "P", widgets: [{ type: "process", at: [1, 1, 12, 8], items: [{ type: "symbol", symbol: "control_valve", x: 50, y: 40, size: 8, on: "PLC_PRG.xOpen", manual: "PLC_PRG.xHand", value: "PLC_PRG.rOpening", unit: "%", decimals: 0, label: "TCV-1" }, { type: "pipe", from: [0, 40], to: "TCV-1.in" }, { type: "pipe", from: "TCV-1.out", to: [100, 40] }] }] });
     expect(screenVariables(s)).toEqual(expect.arrayContaining(["PLC_PRG.rOpening", "PLC_PRG.xHand"]));

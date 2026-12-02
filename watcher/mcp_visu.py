@@ -393,6 +393,7 @@ def op_visu_build(args):
     if not hasattr(c.app, "create_visualobject"):
         raise OpError("unavailable", "This CODESYS has no visualization scripting (CODESYS Visualization 4.7 or later is needed).")
     name = args["name"]
+    kept_dialog = False
     for n in (name, args.get("image_pool")):
         if not n:
             continue
@@ -400,6 +401,10 @@ def op_visu_build(args):
         if old is not None:
             if not args.get("replace"):
                 raise OpError("exists", "%s already exists. Pass replace to rebuild it." % n)
+            # A page made a dialog in CODESYS stays a dialog when the export rebuilds it (issues.md #19).
+            if n == name and not args.get("dialog") and _is_dialog(c, old):
+                args["dialog"] = True
+                kept_dialog = True
             old.remove()
     warnings = []
     if args.get("images"):
@@ -471,7 +476,22 @@ def op_visu_build(args):
             eid, done = made[k]
             _finish(visu, el, by_id[eid], eid, done, el.get("name") or "E%d" % i, warnings, access, wrapped, corners)
     _finish_page(c, visu, args, access, wrapped, corners, warnings)
-    return {"name": name_of(visu), "path": name_of(visu), "kind": "visualization", "elements": len(visu.visual_element_list), "warnings": warnings, "frames": frames, "saved": c.save_if(args)}
+    out = {"name": name_of(visu), "path": name_of(visu), "kind": "visualization", "elements": len(visu.visual_element_list), "warnings": warnings, "frames": frames, "saved": c.save_if(args)}
+    if kept_dialog:
+        out["kept_dialog"] = True
+    return out
+
+
+def _is_dialog(c, visu):
+    """The visualization is a dialog (its VisualProperty's UsageType). False when it can't be read."""
+    try:
+        o = _object_mgr().GetObjectToRead(c.proj.handle, visu.guid)
+        for p in o.Properties:
+            if p.GetType().Name == "VisualProperty":
+                return to_text(p.UsageType) == "Dialog"
+    except Exception:
+        pass
+    return False
 
 
 def _frame_element(c, visu, el, warnings):
@@ -670,6 +690,7 @@ def op_visu_manager(args):
     c = Ctx()
     SD = _drawing()
     done, warnings = [], []
+    kept_start = {}
     style = None
     if args.get("style"):
         repo = _static("_3S.CoDeSys.VisualEditor.APEnvironment", "VisualizationStylesRepository")
@@ -687,7 +708,17 @@ def op_visu_manager(args):
             with _Modify(c.proj, obj) as vo:
                 vs = vo.ViewSettings
                 if args.get("start"):
-                    vs.StartVisu = args["start"]
+                    cur = to_text(_get(vs, "StartVisu") or "")
+                    # keep_start: the HMI's pages; last_start: the start page the last export set. One of
+                    # the pages that differs from last_start was chosen in CODESYS: it stays the start
+                    # page while it exists (issues.md #19). Anything else (empty, a dialog, the
+                    # visualization CODESYS made start page by itself) gets the HMI's first page.
+                    pages = set(p.lower() for p in (args.get("keep_start") or []))
+                    last = (args.get("last_start") or "").lower()
+                    if cur and last and cur.lower() != last and cur != args["start"] and cur.lower() in pages and _find_child_deep(c, cur) is not None:
+                        kept_start[cur] = True
+                    else:
+                        vs.StartVisu = args["start"]
                 if name == "Visualization Manager":
                     if style:
                         vs.VisualizationStyle = style
@@ -704,7 +735,10 @@ def op_visu_manager(args):
             done.append(name)
         except Exception as ex:
             warnings.append("%s: %s" % (name, to_text(ex)))
-    return {"updated": done, "warnings": warnings, "saved": c.save_if(args)}
+    out = {"updated": done, "warnings": warnings, "saved": c.save_if(args)}
+    if kept_start:
+        out["kept_start"] = sorted(kept_start)
+    return out
 
 
 def _get(o, name):
@@ -808,8 +842,18 @@ def op_ui_open(args):
     return out
 
 
+def op_ui_close(args):
+    """With CODESYS's window: close the editors the toolkit opened (all: every editor) (issues.md #3, #16)."""
+    import os
+    import mcp_ui
+    if os.environ.get("CODESYS_MCP_UI") != "1":
+        raise OpError("unavailable", "CODESYS runs without its window: there are no editors to close.")
+    return {"closed": mcp_ui.close_opened(se, bool(args.get("all")))}
+
+
 mcp_ops.OPS.update({
     "ui.open": op_ui_open,
+    "ui.close": op_ui_close,
     "visu.manager": op_visu_manager,
     "visu.build": op_visu_build,
     "visu.render": op_visu_render,

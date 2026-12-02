@@ -33,6 +33,8 @@ export interface SimToolDeps {
   run: (fn: () => Promise<string>) => Promise<ToolResult>;
   /** Compile; the build report when it has errors, otherwise undefined. */
   compileErrors: () => Promise<string | undefined>;
+  /** Save, close and open the project again (undefined: no project file to open again). */
+  reopen?: () => Promise<void>;
 }
 
 /** The simulation the panel should show; undefined when none runs. */
@@ -83,8 +85,19 @@ export function registerCodesysSim(ctx: AppContext, deps: SimToolDeps): void {
         const errors = await deps.compileErrors();
         if (errors) throw new Error(`Fix the compile errors before simulating.\n${errors}`);
         let saved = false;
-        const text = await status("sim.start", { run: !!start, save: ctx.autosave }, 300_000, (s) => (saved = !!s.saved));
-        return `${text}${saved ? " Saved the project first." : ""} The project is locked until codesys_sim_stop.`;
+        const go = () => status("sim.start", { run: !!start, save: ctx.autosave }, 300_000, (s) => (saved = saved || !!s.saved));
+        let text: string;
+        let note = "";
+        try {
+          text = await go();
+        } catch (e) {
+          // "Login failed" now and then, which opening the project again cured (issues.md #22): do that once.
+          if (!/login failed/i.test((e as Error).message) || !deps.reopen) throw e;
+          await deps.reopen();
+          text = await go();
+          note = " The first login failed; the project was opened again and the second one worked.";
+        }
+        return `${text}${saved ? " Saved the project first." : ""}${note} The project is locked until codesys_sim_stop.`;
       }),
   );
 

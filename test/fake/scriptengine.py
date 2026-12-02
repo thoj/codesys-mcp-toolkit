@@ -110,6 +110,10 @@ class _OnlineApp(object):
             device = device.parent
         if device is None or not device.get_simulation_mode():
             raise RuntimeError("FAKE: this login would have reached a controller")
+        if projects.primary is not None and projects.primary.login_fails > 0:
+            # issues.md #22: "Login failed" until the project is opened again
+            projects.primary.login_fails -= 1
+            raise RuntimeError("Login failed")
         self.is_logged_in = True
 
     def logout(self):
@@ -507,6 +511,7 @@ class FakeProject(object):
         self.active_application = None
         self.ignores_simulation = False  # a device that won't enter simulation mode
         self.online_to_controller = False  # the application is already logged in to a controller
+        self.login_fails = 0  # logins that fail with "Login failed" until the project is opened again
 
     def get_children(self, recursive=False):
         if not recursive:
@@ -721,6 +726,7 @@ class _Projects(object):
             _sample(proj, "3.1.3.0" if raw.startswith("OLD-TEMPLATE") else "3.5.21.0")
             proj.ignores_simulation = raw.startswith("NO-SIMULATION")
             proj.online_to_controller = raw.startswith("ONLINE-CONTROLLER")
+            proj.login_fails = 1 if raw.startswith("LOGIN-FAILS") else 0
             if raw.startswith("TWOAPPS"):
                 # A second controller with its own application (issues.md #2, #14).
                 dev2 = FakeObject("PLC2", G_DEVICE, None)

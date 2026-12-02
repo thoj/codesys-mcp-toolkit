@@ -82,6 +82,12 @@ describe("two applications, closing, files (fake CODESYS)", () => {
     expect((await call("write_object", { path: "PLC_PRG", implementationFile: join(dir, "nope.st") })).text).toMatch(/No file .*nope\.st \(implementationFile\)/);
   });
 
+  it("says there are no editors to close without CODESYS's window", async () => {
+    const r = await call("close_editors");
+    expect(r.isError).toBe(true);
+    expect(r.text).toMatch(/CODESYS runs without its window: there are no editors to close/);
+  });
+
   it("returns from close_project once CODESYS has released the project's lock file (issues.md #9)", async () => {
     const lock = join(dir, "Two.~u");
     writeFileSync(lock, "");

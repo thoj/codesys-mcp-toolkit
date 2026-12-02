@@ -53,6 +53,7 @@ describe("MCP tools over the real watcher", () => {
         "breakpoint_on_change",
         "breakpoint_set",
         "checkpoint",
+        "close_editors",
         "close_project",
         "codesys_screenshot",
         "codesys_sim_control",

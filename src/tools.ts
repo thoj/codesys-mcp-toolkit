@@ -1276,13 +1276,28 @@ export function registerTools(server: McpServer, ctx: AppContext): void {
     "show_in_codesys",
     {
       description:
-        "With --show-window: open an object in its editor in the CODESYS window (a POU, a visualization such as Visu_Overview, a device, a GVL), so the user sees it there. A visualization is zoomed so the whole page fits the editor. While the simulation runs, the editor shows live values and a visualization runs. Fails without the window.",
+        "With --show-window: open an object in its editor in the CODESYS window (a POU, a visualization such as Visu_Overview, a device, a GVL), so the user sees it there. A visualization is zoomed so the whole page fits the editor. " +
+        "A visualization editor may stay in design view while the simulation runs, and the simulation serves no WebVisu: to check an HMI live, use open_hmi or hmi_screenshot. close_editors closes what this opened. Fails without the window.",
       inputSchema: z.object({ path: pathArg.describe("The object, e.g. 'Visu_Overview' or 'PLC_PRG' or '/PLCWinNT/Ethernet'") }),
     },
     async ({ path }) =>
       run(ctx, async () => {
         const r = await b.call<{ path: string; zoom?: number }>("ui.open", { path });
-        return `Opened ${r.path} in the CODESYS window${r.zoom ? `, zoomed to ${r.zoom} % so the whole page shows` : ""}.`;
+        return `Opened ${r.path} in the CODESYS window${r.zoom ? `, zoomed to ${r.zoom} % so the whole page shows` : ""}. close_editors closes it again.`;
+      }),
+  );
+
+  reg(
+    "close_editors",
+    {
+      description:
+        "With --show-window: close the editors the toolkit opened in the CODESYS window (show_in_codesys, codesys_screenshot's show, and the editors that follow a write), leaving the user's own open. all: every editor. import_native closes the editor of an object it replaces by itself.",
+      inputSchema: z.object({ all: z.boolean().optional().describe("Close every editor, also the user's (default false)") }),
+    },
+    async ({ all }) =>
+      run(ctx, async () => {
+        const r = await b.call<{ closed: number }>("ui.close", { all: !!all });
+        return r.closed ? `Closed ${r.closed} editor(s)${all ? "" : " the toolkit had opened"}.` : `No editor${all ? "" : " the toolkit opened"} was open.`;
       }),
   );
 
@@ -1290,7 +1305,7 @@ export function registerTools(server: McpServer, ctx: AppContext): void {
     "codesys_screenshot",
     {
       description:
-        "With --show-window: a picture of the CODESYS window as it is now, to see what the user sees there, e.g. a visualization running in the simulation (the native HMI) or an editor with live values. show opens an object first, as show_in_codesys does. Captured even when other windows cover CODESYS.",
+        "With --show-window: a picture of the CODESYS window as it is now, to see what the user sees there, e.g. an editor with live values while the simulation runs. show opens an object first, as show_in_codesys does (close_editors closes it again). Captured even when other windows cover CODESYS.",
       inputSchema: z.object({ show: pathArg.optional().describe("An object to open first, e.g. 'Visu_Overview'") }),
     },
     async ({ show }) => {
@@ -1335,6 +1350,13 @@ export function registerTools(server: McpServer, ctx: AppContext): void {
     compileErrors: async () => {
       const f = formatBuild((await buildWithReopen({})).messages);
       return f.errors ? f.text : undefined;
+    },
+    reopen: async () => {
+      if (!ctx.project?.path) throw new Error("Login failed, and there is no project file to open again.");
+      reportProgress("opening the project again (the simulation's login failed)");
+      await b.call("project.save", {}, { timeoutMs: 300_000 });
+      await b.call("project.close", { discard_changes: false });
+      await b.call("project.open", { path: ctx.project.path }, { timeoutMs: 300_000 });
     },
   });
 
